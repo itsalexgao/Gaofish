@@ -1048,7 +1048,7 @@ Value Search::Worker::search(
 
     // Step 8. Razoring
     // If eval is really low, skip search entirely and return the qsearch value
-    if (allNode && eval < alpha - 339 * depth && !seekMate)
+    if (allNode && eval < alpha - 340 * depth && !seekMate)
         return qsearch<NonPV>(pos, ss, alpha, beta);
 
     // Step 9. Futility pruning: child node
@@ -1060,23 +1060,23 @@ Value Search::Worker::search(
         futilityMult -= 20 * !ss->ttHit;
 
         Value futilityMargin = futilityMult * depth
-                             - (2790 * improving + 316 * opponentWorsening) * futilityMult / 1024
+                             - (2798 * improving + 316 * opponentWorsening) * futilityMult / 1024
                              + std::abs(correctionValue) / 187260;
 
         if (eval - futilityMargin >= beta)
-            return (702 * beta + 322 * eval) / 1024;
+            return (705 * beta + (1024 - 705) * eval) / 1024;
     }
 
     // Step 10. Null move search with verification search
     if (cutNode
-        && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 14 * depth - 46 * improving + 368
+        && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 15 * depth - 46 * improving + 352
         && !excludedMove && pos.non_pawn_material(us) && ss->ply >= nmpMinPly && beta >= -2028)
     {
         assert((ss - 1)->currentMove != Move::null());
 
         // Null move dynamic reduction based on depth
         // Odd threads reduce one ply less
-        Depth R = 7 + depth / 3 + std::clamp((ss->staticEval - beta) / 261, 0, ss->ply / 2)
+        Depth R = 7 + depth / 3 + std::clamp((ss->staticEval - beta) / 259, 0, ss->ply / 2)
                 - int(threadIdx & 1);
         R -= seekMate * R / 2;
         do_null_move(pos, ss);
@@ -1113,7 +1113,7 @@ Value Search::Worker::search(
         }
         // If the null move search only just failed low, a real move is likely
         // to hold beta, so search the rest of the node one ply shallower.
-        else if (nullValue < beta && nullValue >= beta - 57 && depth >= 2)
+        else if (nullValue < beta && nullValue >= beta - 58 && depth >= 2)
             depth--;
     }
 
@@ -1128,7 +1128,7 @@ Value Search::Worker::search(
     // Step 12. ProbCut
     // If we have a good enough capture (or queen promotion) and a reduced search
     // returns a value much above beta, we can (almost) safely prune the previous move.
-    probCutBeta = beta + 242 - 66 * improving;
+    probCutBeta = beta + 240 - 66 * improving;
     if (depth >= 3 && !is_decisive(beta) && !(is_valid(ttData.value) && ttData.value < probCutBeta))
     {
         assert(probCutBeta < VALUE_INFINITE && probCutBeta > beta);
@@ -1171,7 +1171,7 @@ Value Search::Worker::search(
 moves_loop:  // When in check, search starts here
 
     // Step 13. A small ProbCut idea
-    probCutBeta = beta + 404;
+    probCutBeta = beta + 403;
     if ((ttData.bound & BOUND_LOWER) && ttData.depth >= depth - 4 && ttData.value >= probCutBeta
         && !is_decisive(beta) && is_valid(ttData.value) && !is_decisive(ttData.value) && !seekMate)
         return probCutBeta;
@@ -1223,12 +1223,12 @@ moves_loop:  // When in check, search starts here
 
         // Decrease reduction for PvNodes
         if (PvNode)
-            r -= 532;
+            r -= 528;
 
         // Increase reduction for ttPv nodes
         // (*Scaler) Larger values scale well.
         if (ss->ttPv)
-            r += 958;
+            r += 964;
 
         // Step 15. Pruning at shallow depths.
         // Depth conditions are important for mate finding.
@@ -1250,7 +1250,7 @@ moves_loop:  // When in check, search starts here
                 // Futility pruning for captures
                 if (!givesCheck && lmrDepth < 8)
                 {
-                    Value futilityValue = ss->staticEval + 234 + 238 * lmrDepth
+                    Value futilityValue = ss->staticEval + 238 + 245 * lmrDepth
                                         + PieceValue[capturedPiece] + 117 * captHist / 1024;
 
                     if (futilityValue <= alpha)
@@ -1259,7 +1259,7 @@ moves_loop:  // When in check, search starts here
 
                 // SEE based pruning for captures and checks.
                 // Avoid pruning sacrifices of our last piece for stalemate.
-                int margin = 173 * depth + captHist * 33 / 1024;
+                int margin = 175 * depth + captHist * 33 / 1024;
                 if ((alpha >= VALUE_DRAW || pos.non_pawn_material(us) != PieceValue[movedPiece])
                     && !pos.see_ge(move, -margin))
                     continue;
@@ -1397,7 +1397,7 @@ moves_loop:  // When in check, search starts here
 
             // Increase reduction for cut nodes
             if (cutNode)
-                r += 4267 + 1031 * !ttData.move;
+                r += 4225 + 1072 * !ttData.move;
 
             // Increase reduction if ttMove is a capture
             if (ttCapture)
