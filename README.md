@@ -1,3 +1,20 @@
+# Gaofish
+
+Gaofish is Alex Gao's experimental fork of [Stockfish](https://github.com/official-stockfish/Stockfish).
+The goal is to see if any change can make it measurably stronger than official Stockfish,
+tested the same way Fishtest does it (fixed time control, balanced openings, SPRT).
+
+Honest status: see [RESULTS.md](RESULTS.md). Nothing here is called "stronger" unless an SPRT
+test with error bars says so. Stockfish is tuned by thousands of contributors on a huge
+distributed test farm, so any gain here is expected to be small, if there is one at all.
+
+- The working name is set in one place: `engineName` in `src/misc.cpp`.
+- Test tools are in [lab/](lab/) (fastchess, UHO_Lichess_4852_v1 book, SPRT in normalized Elo).
+- All credit for the engine goes to the Stockfish developers (see [AUTHORS](AUTHORS)).
+  Gaofish is licensed under the GNU GPL v3, same as Stockfish (see [Copying.txt](Copying.txt)).
+
+---
+
 <div align="center">
 
   [![Stockfish][stockfish128-logo]][website-link]
