@@ -26,7 +26,7 @@ Elo below is plain (logistic) Elo with its 95% error, as fastchess reports it; n
 | 1 | Bundle of 6 Fishtest patches that passed STC but aren't merged yet (new net nn-010925df405f, record eval gain, singular tree size, cut-node blending, deep cut ttPv tripleMargin, quiet-check SEE margin) | `try/bundle1` | 1,500 | +0.2 ± 9.8 | +0.4 ± 17.6 | [0, 5] | aborted at LLR -0.13: run stopped after 1h26m and 10% of games were lost on time at 9 games at a time |
 | 1b | Same bundle, rerun on the Mac Mini at 6 games at a time with a 100 ms time margin | `try/bundle1` | 300 | +13.9 ± 18.4 | +29.9 ± 39.3 | [0, 5] | moved: stopped at LLR 0.34 (no time losses) on 2026-12-19 when the test moved to gaovyx-server, since the Mac Mini kept going to sleep. Too few games to say anything |
 | 1c | Same bundle on gaovyx-server (both engines rebuilt there, x86-64-sse41-popcnt, gcc 15), 24 games at a time | `try/bundle1` | 4,866 | **+8.9 ± 5.0** | +17.2 ± 9.8 | [0, 5] | **H1 accepted (passed)**, LLR 2.95 after 1h46m (about 2,800 games an hour), no time losses |
-| 2 | SPSA tune of 17 search constants (10k pairs at 5+0.05), then the tuned values as constants vs master at 10+0.1 | `tune/spsa1` then `try/spsa1-tuned` | running | | | [0, 5] | SPSA running since 2026-12-20 03:40, verify SPRT queued after it |
+| 2 | SPSA tune of 17 search constants (10k pairs at 5+0.05), then the tuned values as constants vs master at 10+0.1 | `try/spsa1-tuned` (from `tune/spsa1`) | running | | | [0, 5] | SPSA done (10,000 pairs in 4h19m), verify SPRT running since 2026-12-20 08:00 |
 
 ## Notes on each idea
 
@@ -48,3 +48,11 @@ AVX2 build. The Mac Mini's 1,500 games (+0.2 ± 9.8) were on a different machine
 24 workers (`lab/spsa.py`, state in `~/gaofish-work/spsa/spsa1.json`, resumes if stopped), then
 `lab/apply_tuned.py` writes the tuned numbers into a7af0dc9 as plain constants on `try/spsa1-tuned`,
 builds it and runs the same SPRT against master. Tuned values only count if that SPRT passes.
+
+**2, SPSA result.** 10,000 pairs at 5+0.05 with 24 workers took 4h19m on gaovyx-server. Tuned values
+(start in brackets): razorMargin 340 (339), futImp 2798 (2790), futRetBeta 705 (702), nmpDepth 15 (14),
+nmpBase 352 (368), nmpEvalDiv 259 (261), nearNull 58 (57), pcBase 240 (242), pcImp 66 (66),
+smallPc 403 (404), pvRed 528 (532), ttPvRed 964 (958), capFutBase 238 (234), capFutSlope 245 (238),
+seeMargin 175 (173), cutRed 4225 (4267), cutRedNoTT 1072 (1031). Most moved less than one step size,
+so this tune probably found little. They're committed as constants on `try/spsa1-tuned` (010bceb3),
+and only count if the 10+0.1 SPRT against master passes.

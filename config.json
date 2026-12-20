@@ -60,7 +60,7 @@
     },
     "config_name": "config.json",
     "output": 0,
-    "seed": 862990892,
+    "seed": 1047859829,
     "variant": 0,
     "type": 0,
     "gauntlet_seeds": 1,
@@ -97,71 +97,71 @@
             "options": [
                 [
                     "razorMargin",
-                    "291"
+                    "365"
                 ],
                 [
                     "futImp",
-                    "2560"
+                    "2920"
                 ],
                 [
                     "futRetBeta",
-                    "750"
+                    "730"
                 ],
                 [
                     "nmpDepth",
-                    "10"
+                    "17"
                 ],
                 [
                     "nmpBase",
-                    "330"
+                    "372"
                 ],
                 [
                     "nmpEvalDiv",
-                    "232"
+                    "244"
                 ],
                 [
                     "nearNull",
-                    "68"
+                    "52"
                 ],
                 [
                     "pcBase",
-                    "265"
+                    "252"
                 ],
                 [
                     "pcImp",
-                    "55"
+                    "72"
                 ],
                 [
                     "smallPc",
-                    "442"
+                    "423"
                 ],
                 [
                     "pvRed",
-                    "455"
+                    "567"
                 ],
                 [
                     "ttPvRed",
-                    "862"
+                    "1014"
                 ],
                 [
                     "capFutBase",
-                    "211"
+                    "225"
                 ],
                 [
                     "capFutSlope",
-                    "261"
+                    "257"
                 ],
                 [
                     "seeMargin",
-                    "188"
+                    "183"
                 ],
                 [
                     "cutRed",
-                    "3884"
+                    "4026"
                 ],
                 [
                     "cutRedNoTT",
-                    "878"
+                    "993"
                 ],
                 [
                     "Hash",
@@ -194,71 +194,71 @@
             "options": [
                 [
                     "razorMargin",
-                    "387"
+                    "315"
                 ],
                 [
                     "futImp",
-                    "3020"
+                    "2680"
                 ],
                 [
                     "futRetBeta",
-                    "654"
+                    "680"
                 ],
                 [
                     "nmpDepth",
-                    "18"
+                    "13"
                 ],
                 [
                     "nmpBase",
-                    "406"
+                    "332"
                 ],
                 [
                     "nmpEvalDiv",
-                    "290"
+                    "274"
                 ],
                 [
                     "nearNull",
-                    "46"
+                    "64"
                 ],
                 [
                     "pcBase",
-                    "219"
+                    "228"
                 ],
                 [
                     "pcImp",
-                    "77"
+                    "60"
                 ],
                 [
                     "smallPc",
-                    "366"
+                    "383"
                 ],
                 [
                     "pvRed",
-                    "609"
+                    "487"
                 ],
                 [
                     "ttPvRed",
-                    "1054"
+                    "914"
                 ],
                 [
                     "capFutBase",
-                    "257"
+                    "249"
                 ],
                 [
                     "capFutSlope",
-                    "215"
+                    "233"
                 ],
                 [
                     "seeMargin",
-                    "158"
+                    "167"
                 ],
                 [
                     "cutRed",
-                    "4650"
+                    "4426"
                 ],
                 [
                     "cutRedNoTT",
-                    "1184"
+                    "1153"
                 ],
                 [
                     "Hash",
@@ -286,11 +286,11 @@
     "stats": {
         "plus vs minus": {
             "wins": 1,
-            "losses": 1,
-            "draws": 0,
+            "losses": 0,
+            "draws": 1,
             "penta_WW": 0,
-            "penta_WD": 0,
-            "penta_WL": 1,
+            "penta_WD": 1,
+            "penta_WL": 0,
             "penta_DD": 0,
             "penta_LD": 0,
             "penta_LL": 0
