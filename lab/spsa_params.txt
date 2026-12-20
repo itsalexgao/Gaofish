@@ -1,0 +1,17 @@
+razorMargin,339,150,600,25
+futImp,2790,1500,4000,120
+futRetBeta,702,500,900,25
+nmpDepth,14,4,28,2
+nmpBase,368,200,550,20
+nmpEvalDiv,261,150,400,15
+nearNull,57,15,110,6
+pcBase,242,150,350,12
+pcImp,66,20,120,6
+smallPc,404,300,550,20
+pvRed,532,200,900,40
+ttPvRed,958,500,1400,50
+capFutBase,234,150,350,12
+capFutSlope,238,150,350,12
+seeMargin,173,100,250,8
+cutRed,4267,3000,5500,200
+cutRedNoTT,1031,400,1800,80
