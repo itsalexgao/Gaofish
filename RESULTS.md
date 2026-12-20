@@ -24,8 +24,8 @@ Elo below is plain (logistic) Elo with its 95% error, as fastchess reports it; n
 |---|------|--------|------:|-----------|------------|--------------------|--------|
 | 0 | Harness check: master vs master (smoke test, no SPRT) | `master` | 62 | +5.6 ± 42.7 | +11.4 ± 86.5 | none | as expected (0 within error) |
 | 1 | Bundle of 6 Fishtest patches that passed STC but aren't merged yet (new net nn-010925df405f, record eval gain, singular tree size, cut-node blending, deep cut ttPv tripleMargin, quiet-check SEE margin) | `try/bundle1` | 1,500 | +0.2 ± 9.8 | +0.4 ± 17.6 | [0, 5] | aborted at LLR -0.13: run stopped after 1h26m and 10% of games were lost on time at 9 games at a time |
-| 1b | Same bundle, rerun on the Mac Mini at 6 games at a time with a 100 ms time margin | `try/bundle1` | ~15 | | | [0, 5] | moved: stopped 2026-12-19 23:00 when the test moved to gaovyx-server (the Mac Mini kept going to sleep) |
-| 1c | Same bundle on gaovyx-server (both engines rebuilt there, x86-64-sse41-popcnt, gcc 15), 24 games at a time | `try/bundle1` | running | | | [0, 5] | running since 2026-12-19 23:00 |
+| 1b | Same bundle, rerun on the Mac Mini at 6 games at a time with a 100 ms time margin | `try/bundle1` | 300 | +13.9 ± 18.4 | +29.9 ± 39.3 | [0, 5] | moved: stopped at LLR 0.34 (no time losses) on 2026-12-19 when the test moved to gaovyx-server, since the Mac Mini kept going to sleep. Too few games to say anything |
+| 1c | Same bundle on gaovyx-server (both engines rebuilt there, x86-64-sse41-popcnt, gcc 15), 24 games at a time | `try/bundle1` | running | | | [0, 5] | running since 2026-12-19 23:00 (systemd user unit gaofish-sprt-bundle1, about 2,800 games/hour, no time losses so far) |
 
 ## Notes on each idea
 
