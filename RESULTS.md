@@ -26,7 +26,7 @@ Elo below is plain (logistic) Elo with its 95% error, as fastchess reports it; n
 | 1 | Bundle of 6 Fishtest patches that passed STC but aren't merged yet (new net nn-010925df405f, record eval gain, singular tree size, cut-node blending, deep cut ttPv tripleMargin, quiet-check SEE margin) | `try/bundle1` | 1,500 | +0.2 ± 9.8 | +0.4 ± 17.6 | [0, 5] | aborted at LLR -0.13: run stopped after 1h26m and 10% of games were lost on time at 9 games at a time |
 | 1b | Same bundle, rerun on the Mac Mini at 6 games at a time with a 100 ms time margin | `try/bundle1` | 300 | +13.9 ± 18.4 | +29.9 ± 39.3 | [0, 5] | moved: stopped at LLR 0.34 (no time losses) on 2026-12-19 when the test moved to gaovyx-server, since the Mac Mini kept going to sleep. Too few games to say anything |
 | 1c | Same bundle on gaovyx-server (both engines rebuilt there, x86-64-sse41-popcnt, gcc 15), 24 games at a time | `try/bundle1` | 4,866 | **+8.9 ± 5.0** | +17.2 ± 9.8 | [0, 5] | **H1 accepted (passed)**, LLR 2.95 after 1h46m (about 2,800 games an hour), no time losses |
-| 2 | SPSA tune of 17 search constants (10k pairs at 5+0.05), then the tuned values as constants vs master at 10+0.1 | `try/spsa1-tuned` (from `tune/spsa1`) | 10,300 so far | +2.8 ± 3.5 | +5.5 ± 6.7 | [0, 5] | running, LLR 1.27 at 11:43 on 2026-12-20 (SPSA itself: 10,000 pairs in 4h19m) |
+| 2 | SPSA tune of 17 search constants (10k pairs at 5+0.05), then the tuned values as constants vs master at 10+0.1 | `try/spsa1-tuned` (from `tune/spsa1`) | 21,398 so far | +2.3 ± 2.4 | +4.4 ± 4.7 | [0, 5] | running, LLR 1.70 at 15:44 on 2026-12-20 (SPSA itself: 10,000 pairs in 4h19m) |
 
 ## Notes on each idea
 
