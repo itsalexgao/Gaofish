@@ -1243,23 +1243,33 @@ moves_loop:  // When in check, search starts here
 
             if (capture || givesCheck)
             {
-                const Piece capturedPiece = pos.piece_on(move.to_sq());
-                const int   captHist =
-                  capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES));
+                int margin = 173 * depth;
 
-                // Futility pruning for captures
-                if (!givesCheck && lmrDepth < 8)
+                if (capture)
                 {
-                    Value futilityValue = ss->staticEval + 234 + 238 * lmrDepth
-                                        + PieceValue[capturedPiece] + 117 * captHist / 1024;
+                    const Piece capturedPiece = pos.piece_on(move.to_sq());
+                    const int   captHist =
+                      capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES));
 
-                    if (futilityValue <= alpha)
-                        continue;
+                    // Futility pruning for captures
+                    if (!givesCheck && lmrDepth < 8)
+                    {
+                        Value futilityValue = ss->staticEval + 234 + 238 * lmrDepth
+                                            + PieceValue[capturedPiece] + 117 * captHist / 1024;
+
+                        if (futilityValue <= alpha)
+                            continue;
+                    }
+
+                    margin += captHist * 33 / 1024;
                 }
+                else
+                    margin +=
+                      (mainHistory[us][move.raw()] + (*contHist[0])[movedPiece][move.to_sq()]) * 16
+                      / 1024;
 
                 // SEE based pruning for captures and checks.
                 // Avoid pruning sacrifices of our last piece for stalemate.
-                int margin = 173 * depth + captHist * 33 / 1024;
                 if ((alpha >= VALUE_DRAW || pos.non_pawn_material(us) != PieceValue[movedPiece])
                     && !pos.see_ge(move, -margin))
                     continue;
