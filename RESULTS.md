@@ -25,7 +25,8 @@ Elo below is plain (logistic) Elo with its 95% error, as fastchess reports it; n
 | 0 | Harness check: master vs master (smoke test, no SPRT) | `master` | 62 | +5.6 ± 42.7 | +11.4 ± 86.5 | none | as expected (0 within error) |
 | 1 | Bundle of 6 Fishtest patches that passed STC but aren't merged yet (new net nn-010925df405f, record eval gain, singular tree size, cut-node blending, deep cut ttPv tripleMargin, quiet-check SEE margin) | `try/bundle1` | 1,500 | +0.2 ± 9.8 | +0.4 ± 17.6 | [0, 5] | aborted at LLR -0.13: run stopped after 1h26m and 10% of games were lost on time at 9 games at a time |
 | 1b | Same bundle, rerun on the Mac Mini at 6 games at a time with a 100 ms time margin | `try/bundle1` | 300 | +13.9 ± 18.4 | +29.9 ± 39.3 | [0, 5] | moved: stopped at LLR 0.34 (no time losses) on 2026-12-19 when the test moved to gaovyx-server, since the Mac Mini kept going to sleep. Too few games to say anything |
-| 1c | Same bundle on gaovyx-server (both engines rebuilt there, x86-64-sse41-popcnt, gcc 15), 24 games at a time | `try/bundle1` | running | | | [0, 5] | running since 2026-12-19 23:00 (systemd user unit gaofish-sprt-bundle1, about 2,800 games/hour, no time losses so far) |
+| 1c | Same bundle on gaovyx-server (both engines rebuilt there, x86-64-sse41-popcnt, gcc 15), 24 games at a time | `try/bundle1` | 4,866 | **+8.9 ± 5.0** | +17.2 ± 9.8 | [0, 5] | **H1 accepted (passed)**, LLR 2.95 after 1h46m (about 2,800 games an hour), no time losses |
+| 2 | SPSA tune of 17 search constants (10k pairs at 5+0.05), then the tuned values as constants vs master at 10+0.1 | `tune/spsa1` then `try/spsa1-tuned` | running | | | [0, 5] | SPSA running since 2026-12-20 03:40, verify SPRT queued after it |
 
 ## Notes on each idea
 
@@ -35,3 +36,15 @@ Fishtest's STC SPRT in the last two weeks and none was in master on 2026-12-19. 
 still being tested at LTC, and a few may fail there, so a gain at 10+0.1 may not carry to longer games.
 Branches with each patch on its own: `try/new-net`, `try/record`, `try/se-node-count`,
 `try/blending-node-type`, `try/se-cut-ttpv`, `try/quiet-check-see`.
+
+**1c result.** bundle1 passed SPRT [0, 5] at 10+0.1 on gaovyx-server: +8.9 ± 5.0 Elo over 4,866 games
+(pentanomial [16, 518, 1247, 630, 22]). That's the first thing here that counts as stronger than
+Stockfish master a7af0dc9, but only at short time control, one thread, on this one box with an SSE4.1
+build. Most of the gain is probably the new net, which is also the part most likely to land in
+Stockfish master on its own soon. Not tested yet: longer time control (60+0.6), more threads, and an
+AVX2 build. The Mac Mini's 1,500 games (+0.2 ± 9.8) were on a different machine and aren't counted.
+
+**2. spsa1.** `lab/server-try2.sh` runs it all as a systemd user unit (`gaofish-try2`): SPSA with
+24 workers (`lab/spsa.py`, state in `~/gaofish-work/spsa/spsa1.json`, resumes if stopped), then
+`lab/apply_tuned.py` writes the tuned numbers into a7af0dc9 as plain constants on `try/spsa1-tuned`,
+builds it and runs the same SPRT against master. Tuned values only count if that SPRT passes.

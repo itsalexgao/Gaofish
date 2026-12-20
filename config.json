@@ -22,7 +22,7 @@
         "enabled": false
     },
     "opening": {
-        "file": "/Users/alexgao/Projects/gaofish-lab/books/UHO_Lichess_4852_v1.epd",
+        "file": "/home/alexgao/gaofish-work/books/UHO_Lichess_4852_v1.epd",
         "format": 0,
         "order": 0,
         "plies": -1,
@@ -60,7 +60,7 @@
     },
     "config_name": "config.json",
     "output": 0,
-    "seed": 29280830,
+    "seed": 862990892,
     "variant": 0,
     "type": 0,
     "gauntlet_seeds": 1,
@@ -91,77 +91,77 @@
         {
             "name": "plus",
             "dir": "",
-            "cmd": "/Users/alexgao/Projects/gaofish-lab/engines/tune-spsa1",
+            "cmd": "/home/alexgao/gaofish-work/engines/tune-spsa1",
             "args": "",
             "restart": false,
             "options": [
                 [
                     "razorMargin",
-                    "312"
+                    "291"
                 ],
                 [
                     "futImp",
-                    "2919"
+                    "2560"
                 ],
                 [
                     "futRetBeta",
-                    "675"
+                    "750"
                 ],
                 [
                     "nmpDepth",
-                    "16"
+                    "10"
                 ],
                 [
                     "nmpBase",
-                    "389"
+                    "330"
                 ],
                 [
                     "nmpEvalDiv",
-                    "245"
+                    "232"
                 ],
                 [
                     "nearNull",
-                    "51"
+                    "68"
                 ],
                 [
                     "pcBase",
-                    "229"
+                    "265"
                 ],
                 [
                     "pcImp",
-                    "60"
+                    "55"
                 ],
                 [
                     "smallPc",
-                    "425"
+                    "442"
                 ],
                 [
                     "pvRed",
-                    "489"
+                    "455"
                 ],
                 [
                     "ttPvRed",
-                    "904"
+                    "862"
                 ],
                 [
                     "capFutBase",
-                    "247"
+                    "211"
                 ],
                 [
                     "capFutSlope",
-                    "225"
+                    "261"
                 ],
                 [
                     "seeMargin",
-                    "182"
+                    "188"
                 ],
                 [
                     "cutRed",
-                    "4052"
+                    "3884"
                 ],
                 [
                     "cutRedNoTT",
-                    "1117"
+                    "878"
                 ],
                 [
                     "Hash",
@@ -174,9 +174,9 @@
             ],
             "limit": {
                 "tc": {
-                    "increment": 10,
+                    "increment": 50,
                     "fixed_time": 0,
-                    "time": 1000,
+                    "time": 5000,
                     "moves": 0,
                     "timemargin": 0
                 },
@@ -188,77 +188,77 @@
         {
             "name": "minus",
             "dir": "",
-            "cmd": "/Users/alexgao/Projects/gaofish-lab/engines/tune-spsa1",
+            "cmd": "/home/alexgao/gaofish-work/engines/tune-spsa1",
             "args": "",
             "restart": false,
             "options": [
                 [
                     "razorMargin",
-                    "366"
+                    "387"
                 ],
                 [
                     "futImp",
-                    "2661"
+                    "3020"
                 ],
                 [
                     "futRetBeta",
-                    "729"
+                    "654"
                 ],
                 [
                     "nmpDepth",
-                    "12"
+                    "18"
                 ],
                 [
                     "nmpBase",
-                    "347"
+                    "406"
                 ],
                 [
                     "nmpEvalDiv",
-                    "277"
+                    "290"
                 ],
                 [
                     "nearNull",
-                    "63"
+                    "46"
                 ],
                 [
                     "pcBase",
-                    "255"
+                    "219"
                 ],
                 [
                     "pcImp",
-                    "72"
+                    "77"
                 ],
                 [
                     "smallPc",
-                    "383"
+                    "366"
                 ],
                 [
                     "pvRed",
-                    "575"
+                    "609"
                 ],
                 [
                     "ttPvRed",
-                    "1012"
+                    "1054"
                 ],
                 [
                     "capFutBase",
-                    "221"
+                    "257"
                 ],
                 [
                     "capFutSlope",
-                    "251"
+                    "215"
                 ],
                 [
                     "seeMargin",
-                    "164"
+                    "158"
                 ],
                 [
                     "cutRed",
-                    "4482"
+                    "4650"
                 ],
                 [
                     "cutRedNoTT",
-                    "945"
+                    "1184"
                 ],
                 [
                     "Hash",
@@ -271,9 +271,9 @@
             ],
             "limit": {
                 "tc": {
-                    "increment": 10,
+                    "increment": 50,
                     "fixed_time": 0,
-                    "time": 1000,
+                    "time": 5000,
                     "moves": 0,
                     "timemargin": 0
                 },
