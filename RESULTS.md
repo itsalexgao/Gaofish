@@ -27,7 +27,7 @@ Elo below is plain (logistic) Elo with its 95% error, as fastchess reports it; n
 | 1b | Same bundle, rerun on the Mac Mini at 6 games at a time with a 100 ms time margin | `try/bundle1` | 300 | +13.9 ± 18.4 | +29.9 ± 39.3 | [0, 5] | moved: stopped at LLR 0.34 (no time losses) on 2026-12-19 when the test moved to gaovyx-server, since the Mac Mini kept going to sleep. Too few games to say anything |
 | 1c | Same bundle on gaovyx-server (both engines rebuilt there, x86-64-sse41-popcnt, gcc 15), 24 games at a time | `try/bundle1` | 4,866 | **+8.9 ± 5.0** | +17.2 ± 9.8 | [0, 5] | **H1 accepted (passed)**, LLR 2.95 after 1h46m (about 2,800 games an hour), no time losses |
 | 2 | SPSA tune of 17 search constants (10k pairs at 5+0.05), then the tuned values as constants vs master at 10+0.1 | `try/spsa1-tuned` (from `tune/spsa1`) | 21,398 so far | +2.3 ± 2.4 | +4.4 ± 4.7 | [0, 5] | stopped by mistake at 23,204 games (LLR 2.54), resumed from fastchess's saved state 2026-12-20 16:25, still running |
-| 3 | **bundle2**: latest Stockfish master (10aa82cd) + bundle1 + 11 more unmerged green Fishtest patches | `try/bundle2` | queued | | | [0, 5] | plan 2, stage 1 |
+| 3 | **bundle2**: latest Stockfish master (10aa82cd) + bundle1 + 12 more unmerged green Fishtest patches | `try/bundle2` | queued | | | [0, 5] | plan 2, stage 1 |
 | 3b | bundle2 with the newest green net nn-c4ea7c94357a instead of nn-010925df405f | `try/bundle2-c4ea` | queued | | | [0, 5], max 8,000 games | plan 2, stage 2 |
 | 4 | SPSA 2: 32 search constants on the better of 3/3b, 30,000 pairs at 5+0.05, then STC, 60+0.6 and 8-thread SPRTs vs master | `tune/spsa2` then `try/bundle2-tuned` | queued | | | [0, 5] | plan 2, stages 3-7 |
 
@@ -69,8 +69,8 @@ Nobody gets a big jump with a weekend of CPU. What one person with one server ca
 1. **Rebase onto the latest master** (10aa82cd, 8 commits newer than a7af0dc9), so the base we beat is
    current Stockfish, not a week-old one.
 2. **Stack every green Fishtest patch that isn't merged yet.** On 2026-12-20 the finished-tests page had
-   17 green tests not in master (Fishtest only shows the last 50 green tests without a login, so older
-   ones are missed). `try/bundle2` has 17 of them as separate commits: bundle1's six, plus
+   18 gaining green tests not in master (Fishtest only shows the last 50 green tests without a login, so older
+   ones are missed). `try/bundle2` has 18 of them as separate commits: bundle1's six, plus
    slider-pins NNUE dispatch, per-thread search bounds, skip razoring into the excluded move, deep LMR
    hinge, threat-indexed main history, more hindsight reduction when the opponent is much worse,
    futility pruning under threat, nearnull reduction scaled with depth, hindsight compensation scaled
@@ -94,8 +94,8 @@ somewhere around +12 to +20 Elo at STC, SPSA adds 0 to 4, and the 60+0.6 gain is
 
 ### Thinking ahead, not just Elo
 
-Alex wants Gaofish to see further, not only score more. Plan 2 is already mostly search: 15 of bundle2's
-17 patches change pruning, reductions, extensions or time use (the other two are the net and an NNUE
+Alex wants Gaofish to see further, not only score more. Plan 2 is already mostly search: 16 of bundle2's
+18 patches change pruning, reductions, extensions or time use (the other two are the net and an NNUE
 speedup), and SPSA 2 tunes only search constants: razoring, futility, null move, probcut, LMR, SEE
 pruning and singular extension margins. Time use: bundle2 has tmpc3, which scales optimum time by
 material taken instead of ply, so it spends more in sharp middlegames.
