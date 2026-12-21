@@ -25,7 +25,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <initializer_list>
 #include <iostream>
 #include <memory>
@@ -414,6 +413,7 @@ void Search::Worker::start_searching() {
 // depth until the allocated thinking time has been consumed, the user stops
 // the search, or the maximum search depth is reached.
 bool Search::Worker::iterative_deepening() {
+    ++boundAge;
 
     SearchManager* mainThread = (is_mainthread() ? main_manager() : nullptr);
 
@@ -815,6 +815,13 @@ void Search::Worker::undo_null_move(Position& pos) { pos.undo_null_move(); }
 
 // Reset histories, usually before a new game
 void Search::Worker::clear() {
+    if (threads.size() < 4)
+        bounds.reset();
+    else if (!bounds)
+        bounds = std::make_unique<LocalTable>();
+    else
+        std::fill_n(bounds->entries, LocalTable::Size, LocalBound{});
+    boundAge = 0;
     mainHistory.fill(-5);
     captureHistory.fill(-731);
 
@@ -1055,6 +1062,39 @@ Value Search::Worker::search(
             // (*Scaler) This is very close to secondary aging, a known antiscaler. The depth
             // and window conditions seem to be key to decent scaling.
             ttWriter.penalize(1);
+        }
+    }
+
+    // Secondary bound only. Preserve the main table's ordering and evaluation.
+    if (!PvNode && bounds && !excludedMove && pos.rule50_count() < 96)
+    {
+        const usize idx = posKey & (LocalTable::Size - 1);
+        const auto& localData = bounds->entries[idx];
+        if (localData.key == u32(posKey >> 32) && localData.flags && localData.depth >= depth)
+        {
+            Value lv = value_from_tt(localData.score, ss->ply, pos.rule50_count());
+            if (is_valid(lv) && (localData.depth > depth || lv <= beta)
+                && (localData.flags & (lv >= beta ? BOUND_LOWER : BOUND_UPPER))
+                && (cutNode == (lv >= beta) || depth > 4))
+            {
+                bool accept = true;
+                if (depth >= 7 && bounds->moves[idx] && !is_decisive(lv))
+                {
+                    if (!pos.legal(bounds->moves[idx]))
+                        accept = false;
+                    else
+                    {
+                        pos.do_move(bounds->moves[idx]);
+                        auto child = std::get<1>(tt.probe(pos.key()));
+                        pos.undo_move(bounds->moves[idx]);
+                        accept = !is_valid(child.value) || ((lv >= beta) == (-child.value >= beta));
+                    }
+                }
+                if (accept)
+                {
+                    return lv;
+                }
+            }
         }
     }
 
@@ -1735,12 +1775,27 @@ moves_loop:  // When in check, search starts here
     // Step 24. Write gathered information in transposition table. Note that the
     // static evaluation is saved as it was before correction history.
     if (!excludedMove && !(rootNode && pvIdx))
-        ttWriter.write(posKey, value_to_tt(bestValue, ss->ply), ss->ttPv,
-                       bestValue >= beta    ? BOUND_LOWER
-                       : PvNode && bestMove ? BOUND_EXACT
-                                            : BOUND_UPPER,
-                       moveCount != 0 ? depth : std::min(MAX_PLY - 1, depth + 6), bestMove,
+    {
+        const Bound kind = bestValue >= beta ? BOUND_LOWER
+                         : PvNode && bestMove ? BOUND_EXACT : BOUND_UPPER;
+        const Depth storedDepth = moveCount ? depth : std::min(MAX_PLY - 1, depth + 6);
+        const Value score = value_to_tt(bestValue, ss->ply);
+        ttWriter.write(posKey, score, ss->ttPv, kind, storedDepth, bestMove,
                        unadjustedStaticEval, tt.generation());
+
+        if (bounds && storedDepth > 0)
+        {
+            const usize idx = posKey & (LocalTable::Size - 1);
+            auto& slot = bounds->entries[idx];
+            if ((slot.flags >> 2) != (boundAge & 63) || storedDepth + 3 >= slot.depth || kind == BOUND_EXACT)
+            {
+                if (storedDepth >= 7)
+                    bounds->moves[idx] = bestMove;
+                slot = {u32(posKey >> 32), i16(score), u8(std::min(storedDepth, 255)),
+                        u8((boundAge << 2) | kind)};
+            }
+        }
+    }
 
     // Adjust correction history if the best move is not a capture and
     // the error direction matches whether we are above/below bounds.
