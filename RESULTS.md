@@ -26,7 +26,10 @@ Elo below is plain (logistic) Elo with its 95% error, as fastchess reports it; n
 | 1 | Bundle of 6 Fishtest patches that passed STC but aren't merged yet (new net nn-010925df405f, record eval gain, singular tree size, cut-node blending, deep cut ttPv tripleMargin, quiet-check SEE margin) | `try/bundle1` | 1,500 | +0.2 ± 9.8 | +0.4 ± 17.6 | [0, 5] | aborted at LLR -0.13: run stopped after 1h26m and 10% of games were lost on time at 9 games at a time |
 | 1b | Same bundle, rerun on the Mac Mini at 6 games at a time with a 100 ms time margin | `try/bundle1` | 300 | +13.9 ± 18.4 | +29.9 ± 39.3 | [0, 5] | moved: stopped at LLR 0.34 (no time losses) on 2026-12-19 when the test moved to gaovyx-server, since the Mac Mini kept going to sleep. Too few games to say anything |
 | 1c | Same bundle on gaovyx-server (both engines rebuilt there, x86-64-sse41-popcnt, gcc 15), 24 games at a time | `try/bundle1` | 4,866 | **+8.9 ± 5.0** | +17.2 ± 9.8 | [0, 5] | **H1 accepted (passed)**, LLR 2.95 after 1h46m (about 2,800 games an hour), no time losses |
-| 2 | SPSA tune of 17 search constants (10k pairs at 5+0.05), then the tuned values as constants vs master at 10+0.1 | `try/spsa1-tuned` (from `tune/spsa1`) | 21,398 so far | +2.3 ± 2.4 | +4.4 ± 4.7 | [0, 5] | running, LLR 1.70 at 15:44 on 2026-12-20 (SPSA itself: 10,000 pairs in 4h19m) |
+| 2 | SPSA tune of 17 search constants (10k pairs at 5+0.05), then the tuned values as constants vs master at 10+0.1 | `try/spsa1-tuned` (from `tune/spsa1`) | 21,398 so far | +2.3 ± 2.4 | +4.4 ± 4.7 | [0, 5] | stopped by mistake at 23,204 games (LLR 2.54), resumed from fastchess's saved state 2026-12-20 16:25, still running |
+| 3 | **bundle2**: latest Stockfish master (10aa82cd) + bundle1 + 11 more unmerged green Fishtest patches | `try/bundle2` | queued | | | [0, 5] | plan 2, stage 1 |
+| 3b | bundle2 with the newest green net nn-c4ea7c94357a instead of nn-010925df405f | `try/bundle2-c4ea` | queued | | | [0, 5], max 8,000 games | plan 2, stage 2 |
+| 4 | SPSA 2: 32 search constants on the better of 3/3b, 30,000 pairs at 5+0.05, then STC, 60+0.6 and 8-thread SPRTs vs master | `tune/spsa2` then `try/bundle2-tuned` | queued | | | [0, 5] | plan 2, stages 3-7 |
 
 ## Notes on each idea
 
@@ -56,3 +59,35 @@ smallPc 403 (404), pvRed 528 (532), ttPvRed 964 (958), capFutBase 238 (234), cap
 seeMargin 175 (173), cutRed 4225 (4267), cutRedNoTT 1072 (1031). Most moved less than one step size,
 so this tune probably found little. They're committed as constants on `try/spsa1-tuned` (010bceb3),
 and only count if the 10+0.1 SPRT against master passes.
+
+## Plan 2 (started 2026-12-20)
+
+Alex wanted a bigger, clearer gain than +9 Elo at 10+0.1 on one thread. Honest ceiling first: Stockfish
+master is the strongest engine there is, and the whole Fishtest community adds maybe 20 to 40 Elo a year.
+Nobody gets a big jump with a weekend of CPU. What one person with one server can do:
+
+1. **Rebase onto the latest master** (10aa82cd, 8 commits newer than a7af0dc9), so the base we beat is
+   current Stockfish, not a week-old one.
+2. **Stack every green Fishtest patch that isn't merged yet.** On 2026-12-20 the finished-tests page had
+   17 green tests not in master (Fishtest only shows the last 50 green tests without a login, so older
+   ones are missed). `try/bundle2` has 17 of them as separate commits: bundle1's six, plus
+   slider-pins NNUE dispatch, per-thread search bounds, skip razoring into the excluded move, deep LMR
+   hinge, threat-indexed main history, more hindsight reduction when the opponent is much worse,
+   futility pruning under threat, nearnull reduction scaled with depth, hindsight compensation scaled
+   with the parent reduction, material-based optScale time management, singular margin history cap, and
+   root aspiration fail-low beta. Five were ported by hand because master moved under them. Left out:
+   Mineta's three movepicker/position micro-optimizations (big rewrites that clash with master's own
+   refactor, and mostly target AVX2/AVX-512 speed, which this SSE4.1 test box can't show).
+3. **Pick the net**: the newest green net (nn-c4ea7c94357a, STC only) against the LTC-confirmed
+   nn-010925df405f.
+4. **A bigger SPSA**: 32 search constants instead of 17, 30,000 pairs instead of 10,000, on the bundle
+   itself (`lab/tune2.py`).
+5. **Check it where it counts**: STC, then 60+0.6, then 8 threads each, all SPRT [0, 5] against master.
+6. **No net training.** A Stockfish net is trained on billions of positions on GPUs for days. On this
+   CPU it would take months and still lose to the nets above. Revisit when the RTX 5090 is back.
+
+All of it runs unattended as `gaofish-plan2` (`lab/plan2.sh`, then `lab/plan2-stage3.sh`), logging to
+`~/gaofish-work/plan2.log`. Expected timing at about 2,600 STC games an hour: bundle2 SPRT a few
+hours, net check up to 3 hours, SPSA about 13 hours, STC checks about 6 hours, 60+0.6 about half a day
+to a day, 8 threads about 10 hours. So roughly 2 to 2.5 days. Guess, not a promise: bundle2 lands
+somewhere around +12 to +20 Elo at STC, SPSA adds 0 to 4, and the 60+0.6 gain is smaller than STC.
