@@ -398,8 +398,8 @@ void Search::Worker::start_searching() {
         return;
     }
 
-    main_manager()->tm.init(limits, rootPos.side_to_move(), rootPos.game_ply(), options,
-                            main_manager()->originalTimeAdjust);
+    main_manager()->tm.init(limits, rootPos.side_to_move(), rootPos.game_ply(), rootPos,
+                            options, main_manager()->originalTimeAdjust);
     tt.new_search();
     main_manager()->updates.onStart();
 
