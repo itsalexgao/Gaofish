@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Set up and launch a Gaofish net fine-tune on a Google Colab GPU runtime.
 # Run from a Colab cell after mounting Drive:
-#   !curl -sL https://raw.githubusercontent.com/itsalexgao/Gaofish/master/lab/net/colab.sh | bash -s -- RUN_NAME EPOCHS EPOCH_SIZE
+#   !curl -sL https://raw.githubusercontent.com/itsalexgao/Gaofish/master/lab/net/colab.sh | bash -s -- RUN_NAME EPOCHS EPOCH_SIZE [GIT_REF]
 # Downloads the master net and BT6-relabeled data, fine-tunes in the background, and
 # mirrors checkpoints and .nnue snapshots to Google Drive (MyDrive/gaofish-net/RUN_NAME).
 set -euo pipefail
-RUN=${1:-trial}; EPOCHS=${2:-4}; EPOCH_SIZE=${3:-268435456}
+RUN=${1:-trial}; EPOCHS=${2:-4}; EPOCH_SIZE=${3:-268435456}; REF=${4:-master}
 WORK=/content/gfnet; DRIVE=/content/drive/MyDrive/gaofish-net/$RUN
 TRAINER_SHA=5bc6f29339bf82eb67d85f920f2cd390a1d575ff   # xu-shawn/nnue-pytorch, trainer of master (nettest threats.yaml)
 MASTER=nn-f12a5c2e781c
@@ -45,12 +45,13 @@ du -sh data
 cat > run.sh <<RUNEOF
 cd $WORK
 export TRAINER=$WORK/trainer ACCEL=cuda THREADS=\$(nproc) WORKERS=\$(( \$(nproc) > 8 ? 8 : \$(nproc) ))
-bash $WORK/finetune.sh $WORK/runs/$RUN $WORK/master.pt $EPOCHS $EPOCH_SIZE data/*.binpack
+bash $WORK/finetune.sh $WORK/runs/$RUN $WORK/master.pt $EPOCHS $EPOCH_SIZE $WORK/data/*.binpack
 cd trainer; for c in \$(ls $WORK/runs/$RUN/training_logs/*/checkpoints/*.ckpt); do
   python serialize.py \$c $WORK/runs/$RUN/\$(basename \$c .ckpt).nnue $CFG | tail -1; done
 cp $WORK/runs/$RUN/*.nnue $DRIVE/; echo DONE > $DRIVE/DONE
 RUNEOF
-curl -sL -o finetune.sh https://raw.githubusercontent.com/itsalexgao/Gaofish/master/lab/net/finetune.sh
+curl -sL -o finetune.sh https://raw.githubusercontent.com/itsalexgao/Gaofish/$REF/lab/net/finetune.sh
+rm -f "$DRIVE/DONE"; pkill -f "while sleep 300" || true
 nohup bash run.sh > "$DRIVE/train.log" 2>&1 &
 nohup bash -c "while sleep 300; do rsync -a --include='*/' --include='*.ckpt' --include='*.csv' --exclude='*' $WORK/runs/ $DRIVE/runs/; done" >/dev/null 2>&1 &
 echo "Training started: log at MyDrive/gaofish-net/$RUN/train.log"

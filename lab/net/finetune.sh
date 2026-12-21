@@ -6,7 +6,8 @@
 # Usage: finetune.sh OUTDIR MODEL.pt EPOCHS EPOCH_SIZE DATA1.binpack [DATA2.binpack ...]
 # Env: ACCEL (cuda|cpu), BATCH (65536), LR (1e-5), THREADS, WORKERS, EXTRA (more flags)
 set -euo pipefail
-OUT=$1; MODEL=$2; EPOCHS=$3; EPOCH_SIZE=$4; shift 4
+OUT=$(readlink -m "$1"); MODEL=$(readlink -f "$2"); EPOCHS=$3; EPOCH_SIZE=$4; shift 4
+DATA=(); for d in "$@"; do DATA+=("$(readlink -f "$d")"); done
 TRAINER=${TRAINER:-$(cd "$(dirname "$0")" && pwd)/trainer}
 BATCH=${BATCH:-65536}
 LR=${LR:-1e-5}
@@ -16,7 +17,7 @@ WORKERS=${WORKERS:-4}
 STEPS=$(( EPOCHS * EPOCH_SIZE / BATCH ))
 mkdir -p "$OUT"
 cd "$TRAINER"
-python train.py "$@" \
+python train.py "${DATA[@]}" \
   --resume-from-model "$MODEL" \
   --default-root-dir "$OUT" \
   --accelerator "$ACCEL" $( [ "$ACCEL" = cuda ] && echo "--gpus 0," ) \
