@@ -91,3 +91,22 @@ All of it runs unattended as `gaofish-plan2` (`lab/plan2.sh`, then `lab/plan2-st
 hours, net check up to 3 hours, SPSA about 13 hours, STC checks about 6 hours, 60+0.6 about half a day
 to a day, 8 threads about 10 hours. So roughly 2 to 2.5 days. Guess, not a promise: bundle2 lands
 somewhere around +12 to +20 Elo at STC, SPSA adds 0 to 4, and the 60+0.6 gain is smaller than STC.
+
+### Thinking ahead, not just Elo
+
+Alex wants Gaofish to see further, not only score more. Plan 2 is already mostly search: 15 of bundle2's
+17 patches change pruning, reductions, extensions or time use (the other two are the net and an NNUE
+speedup), and SPSA 2 tunes only search constants: razoring, futility, null move, probcut, LMR, SEE
+pruning and singular extension margins. Time use: bundle2 has tmpc3, which scales optimum time by
+material taken instead of ply, so it spends more in sharp middlegames.
+
+`lab/measure.py` (run by `lab/measure-queue.sh` as `gaofish-measure`, 8 cores) checks each version
+against master side by side, one thread each, same position at the same moment:
+
+- **Depth**: the 40 Stockfish bench positions at 1s, 10s and 60s: average depth, selective depth and speed
+- **WAC**: 300 Win At Chess tactics at 1s: how many best moves found
+- **Arasan 2026**: 199 hard test positions at 10s: how many found
+- **STS v6**: 1,188 strategic positions at 1s: points out of 100 each
+
+Depth is only a hint. A version that prunes more gets deeper without being smarter, and Stockfish
+solves almost all of WAC anyway. A change only counts if it also passes SPRT.
