@@ -808,7 +808,7 @@ void Search::Worker::search_aspiration_window(Stack* ss, usize multiPV, int sear
         // otherwise exit the loop.
         if (bestValue <= alpha)
         {
-            beta  = alpha;
+            beta  = alpha + (bestValue == alpha);
             alpha = std::max(bestValue - delta, -VALUE_INFINITE);
 
             failedHighCnt = 0;
