@@ -16,3 +16,13 @@ is BT6-relabeled across more months (Aug 2023 to Feb 2024) plus the BT6 search-t
 
 Checked: master .nnue -> .pt -> .nnue round-trips byte-identical; a CPU fine-tune of 8 steps
 serializes and loads in Gaofish.
+- `watch.sh`     keeps a Colab cell busy (so the runtime isn't dropped as idle) until a run writes DONE
+
+## Runs
+
+- **trial1** (Dec 20, 2026): data `trial`, LR 1e-5, 4 x 268M = 1.07B positions, A100 40GB, ~37 min, ~6 compute units.
+  Net nn-91552fc88995. Quick match vs master at 10+0.1 (gaovyx-server, match.sh): see below.
+- **full1** (Dec 20, 2026): data `full` (~187 GB), peak LR 5e-6 (half the official stage, since it starts from
+  an already fine-tuned net and trial1 drifted slightly below master), official length 10 x 1.07B = 10.7B positions,
+  same WSD schedule. Launch: `curl -sL .../lab/net/colab.sh | LR=5e-6 bash -s -- full1 10 1073741824 <ref> full`,
+  then `!bash /content/gfnet/watch.sh full1` in its own cell.
