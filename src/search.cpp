@@ -45,11 +45,78 @@
 #include "thread.h"
 #include "timeman.h"
 #include "tt.h"
+#include "tune.h"
 #include "types.h"
 #include "uci.h"
 #include "ucioption.h"
 
 namespace Stockfish {
+
+// SPSA tuning (lab/tune2.py)
+int razorMargin = 339;
+TUNE(SetRange(150, 600), razorMargin);
+int futImp = 2790;
+TUNE(SetRange(1500, 4000), futImp);
+int futRetBeta = 702;
+TUNE(SetRange(500, 900), futRetBeta);
+int nmpDepth = 14;
+TUNE(SetRange(4, 28), nmpDepth);
+int nmpBase = 368;
+TUNE(SetRange(200, 550), nmpBase);
+int nmpEvalDiv = 261;
+TUNE(SetRange(150, 400), nmpEvalDiv);
+int nearNull = 57;
+TUNE(SetRange(15, 110), nearNull);
+int pcBase = 242;
+TUNE(SetRange(150, 350), pcBase);
+int pcImp = 66;
+TUNE(SetRange(20, 120), pcImp);
+int smallPc = 404;
+TUNE(SetRange(300, 550), smallPc);
+int pvRed = 532;
+TUNE(SetRange(200, 900), pvRed);
+int ttPvRed = 958;
+TUNE(SetRange(500, 1400), ttPvRed);
+int capFutBase = 234;
+TUNE(SetRange(150, 350), capFutBase);
+int capFutSlope = 238;
+TUNE(SetRange(150, 350), capFutSlope);
+int seeMargin = 173;
+TUNE(SetRange(100, 250), seeMargin);
+int cutRed = 4267;
+TUNE(SetRange(3000, 5500), cutRed);
+int cutRedNoTT = 1031;
+TUNE(SetRange(400, 1800), cutRedNoTT);
+int lmrTtPv = 3188;
+TUNE(SetRange(2000, 4500), lmrTtPv);
+int lmrTtPvPv = 986;
+TUNE(SetRange(400, 1600), lmrTtPvPv);
+int lmrTtPvVal = 889;
+TUNE(SetRange(300, 1500), lmrTtPvVal);
+int lmrBase = 696;
+TUNE(SetRange(200, 1200), lmrBase);
+int lmrMoveCount = 70;
+TUNE(SetRange(30, 120), lmrMoveCount);
+int lmrTtCap = 1057;
+TUNE(SetRange(500, 1600), lmrTtCap);
+int lmrCutoff = 257;
+TUNE(SetRange(0, 700), lmrCutoff);
+int lmrCutoff2 = 1061;
+TUNE(SetRange(500, 1600), lmrCutoff2);
+int lmrCutoffAll = 1154;
+TUNE(SetRange(500, 1800), lmrCutoffAll);
+int lmrTtMove = 1909;
+TUNE(SetRange(1000, 2800), lmrTtMove);
+int lmrStatDiv = 429;
+TUNE(SetRange(250, 650), lmrStatDiv);
+int seMargin = 947;
+TUNE(SetRange(600, 1300), seMargin);
+int seTtPv = 970;
+TUNE(SetRange(500, 1500), seTtPv);
+int dblPv = 191;
+TUNE(SetRange(80, 320), dblPv);
+int dblCap = 161;
+TUNE(SetRange(60, 280), dblCap);
 
 inline int lmr_history(int history, int depth) {
     // The weighted sum of four i16 histories has magnitude below 2^18.
@@ -1217,7 +1284,7 @@ Value Search::Worker::search(
 
     // Step 8. Razoring
     // If eval is really low, skip search entirely and return the qsearch value
-    if (allNode && eval < alpha - 339 * depth && !seekMate)
+    if (allNode && eval < alpha - razorMargin * depth && !seekMate)
     {
         // qsearch() would also search the excluded move, so fail low directly.
         if (excludedMove)
@@ -1235,23 +1302,23 @@ Value Search::Worker::search(
         futilityMult -= 20 * !ss->ttHit;
 
         Value futilityMargin = futilityMult * depth
-                             - (2790 * improving + 316 * opponentWorsening) * futilityMult / 1024
+                             - (futImp * improving + 316 * opponentWorsening) * futilityMult / 1024
                              + std::abs(correctionValue) / 187260;
 
         if (eval - futilityMargin >= beta)
-            return (702 * beta + 322 * eval) / 1024;
+            return (futRetBeta * beta + (1024 - futRetBeta) * eval) / 1024;
     }
 
     // Step 10. Null move search with verification search
     if (cutNode
-        && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 14 * depth - 46 * improving + 368
+        && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - nmpDepth * depth - 46 * improving + nmpBase
         && !excludedMove && pos.non_pawn_material(us) && ss->ply >= nmpMinPly && beta >= -2028)
     {
         assert((ss - 1)->currentMove != Move::null());
 
         // Null move dynamic reduction based on depth
         // Odd threads reduce one ply less
-        Depth R = 7 + depth / 3 + std::clamp((ss->staticEval - beta) / 261, 0, ss->ply / 2)
+        Depth R = 7 + depth / 3 + std::clamp((ss->staticEval - beta) / nmpEvalDiv, 0, ss->ply / 2)
                 - int(threadIdx & 1);
         R -= seekMate * R / 2;
         do_null_move(pos, ss);
@@ -1288,7 +1355,7 @@ Value Search::Worker::search(
         }
         // If the null move search only just failed low, a real move is likely
         // to hold beta, so search the rest of the node one ply shallower.
-        else if (nullValue < beta && nullValue >= beta - 57 && depth >= 2)
+        else if (nullValue < beta && nullValue >= beta - nearNull && depth >= 2)
             depth -= 1 + (depth >= 12);
     }
 
@@ -1303,7 +1370,7 @@ Value Search::Worker::search(
     // Step 12. ProbCut
     // If we have a good enough capture (or queen promotion) and a reduced search
     // returns a value much above beta, we can (almost) safely prune the previous move.
-    probCutBeta = beta + 242 - 66 * improving;
+    probCutBeta = beta + pcBase - pcImp * improving;
     if (depth >= 3 && !is_decisive(beta) && !(is_valid(ttData.value) && ttData.value < probCutBeta))
     {
         assert(probCutBeta < VALUE_INFINITE && probCutBeta > beta);
@@ -1346,7 +1413,7 @@ Value Search::Worker::search(
 moves_loop:  // When in check, search starts here
 
     // Step 13. A small ProbCut idea
-    probCutBeta = beta + 404;
+    probCutBeta = beta + smallPc;
     if ((ttData.bound & BOUND_LOWER) && ttData.depth >= depth - 4 && ttData.value >= probCutBeta
         && !is_decisive(beta) && is_valid(ttData.value) && !is_decisive(ttData.value) && !seekMate)
         return probCutBeta;
@@ -1400,12 +1467,12 @@ moves_loop:  // When in check, search starts here
 
         // Decrease reduction for PvNodes
         if (PvNode)
-            r -= 532;
+            r -= pvRed;
 
         // Increase reduction for ttPv nodes
         // (*Scaler) Larger values scale well.
         if (ss->ttPv)
-            r += 958;
+            r += ttPvRed;
 
         // Step 15. Pruning at shallow depths.
         // Depth conditions are important for mate finding.
@@ -1420,7 +1487,7 @@ moves_loop:  // When in check, search starts here
 
             if (capture || givesCheck)
             {
-                int margin = 173 * depth;
+                int margin = seeMargin * depth;
 
                 if (capture)
                 {
@@ -1431,7 +1498,7 @@ moves_loop:  // When in check, search starts here
                     // Futility pruning for captures
                     if (!givesCheck && lmrDepth < 8)
                     {
-                        Value futilityValue = ss->staticEval + 234 + 238 * lmrDepth
+                        Value futilityValue = ss->staticEval + capFutBase + capFutSlope * lmrDepth
                                             + PieceValue[capturedPiece] + 117 * captHist / 1024;
 
                         if (futilityValue <= alpha)
@@ -1515,7 +1582,7 @@ moves_loop:  // When in check, search starts here
                     pos.threats_by(ALL_PIECES) & move.to_sq())][type_of(pos.piece_on(move.to_sq()))]
                 : butterfly_entry(mainHistory, us, move, pos.threats_by(ALL_PIECES)) + (*contHist[0])[movedPiece][move.to_sq()]
                     + (*contHist[1])[movedPiece][move.to_sq()];
-            int singularMargin = (947 * depth + 970 * (ss->ttPv && !PvNode) * depth) / 1024;
+            int singularMargin = (seMargin * depth + seTtPv * (ss->ttPv && !PvNode) * depth) / 1024;
             singularMargin +=
               std::clamp(histScore / 1024, -singularMargin, std::min(singularMargin, 4));
             Value singularBeta  = ttData.value - singularMargin;
@@ -1529,7 +1596,7 @@ moves_loop:  // When in check, search starts here
             if (value < singularBeta)
             {
                 int corrValAdj   = std::abs(correctionValue) / 201447;
-                int doubleMargin = -2 + 191 * PvNode - 161 * !ttCapture - corrValAdj
+                int doubleMargin = -2 + dblPv * PvNode - dblCap * !ttCapture - corrValAdj
                                  - 383 * ttMoveHistory / 32768 - (ss->ply > rootDepth) * 37;
                 int tripleMargin =
                   70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
@@ -1603,30 +1670,30 @@ moves_loop:  // When in check, search starts here
         {
             // Decrease reduction for PvNodes (*Scaler)
             if (ss->ttPv)
-                r -= 3188 + PvNode * 986 + (is_valid(ttData.value) && ttData.value > alpha) * 889
+                r -= lmrTtPv + PvNode * lmrTtPvPv + (is_valid(ttData.value) && ttData.value > alpha) * lmrTtPvVal
                    + (ttData.depth >= depth) * (834 + cutNode * 933);
 
             // Base reduction offset to compensate for other tweaks
-            r += 696;
+            r += lmrBase;
 
-            r -= moveCount * 70;
+            r -= moveCount * lmrMoveCount;
             r -= std::abs(correctionValue) / 25622;
 
             // Increase reduction for cut nodes
             if (cutNode)
-                r += (4267 + 1031 * !ttData.move) * std::clamp(49 - moveCount + depth, 0, 64) / 64;
+                r += (cutRed + cutRedNoTT * !ttData.move) * std::clamp(49 - moveCount + depth, 0, 64) / 64;
 
             // Increase reduction if ttMove is a capture
             if (ttCapture)
-                r += 1057;
+                r += lmrTtCap;
 
             // Increase reduction if next ply has a lot of fail high
             if ((ss + 1)->cutoffCnt > 1)
-                r += 257 + 1061 * ((ss + 1)->cutoffCnt > 2) + 1154 * allNode;
+                r += lmrCutoff + lmrCutoff2 * ((ss + 1)->cutoffCnt > 2) + lmrCutoffAll * allNode;
 
             // For first picked move (ttMove) reduce reduction
             else if (move == ttData.move)
-                r -= 1909;
+                r -= lmrTtMove;
 
             if (capture)
                 ss->statScore =
@@ -1638,7 +1705,7 @@ moves_loop:  // When in check, search starts here
                               / 1024;
 
             // Decrease/increase reduction for moves with a good/bad history
-            r -= ss->statScore * 429 / 4096;
+            r -= ss->statScore * lmrStatDiv / 4096;
 
             if (!capture && !is_decisive(alpha))
                 r += 3 * std::clamp(alpha - eval, -64, 96);
