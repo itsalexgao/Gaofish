@@ -3,7 +3,7 @@
 # Run from a Colab cell after mounting Drive:
 #   !curl -sL https://raw.githubusercontent.com/itsalexgao/Gaofish/master/lab/net/colab.sh | LR=1e-5 bash -s -- RUN_NAME EPOCHS EPOCH_SIZE [GIT_REF] [DATASET]
 # DATASET: trial (BT6 Aug 2023-Feb 2024 + 4 search-tree files, 67 GB) or
-#          full  (BT6 Jun 2023-Feb 2024 + all 17 BT6 search-tree files + two BT4 base splits, ~187 GB)
+#          full  (BT6 Jun 2023-Feb 2024 + all 17 BT6 search-tree files + one BT4 base split, ~168 GB, leaving room for checkpoints on Colab's 226 GB disk)
 # Downloads the master net and data, fine-tunes in the background, and mirrors last.ckpt and
 # .nnue snapshots to Google Drive (MyDrive/gaofish-net/RUN_NAME). Then run watch.sh in a cell
 # so the runtime stays busy (Colab disconnects idle runtimes) until training is done.
@@ -41,11 +41,10 @@ late=[("2023-08-aug",".v6.min"),("2023-09-sep",".min-v2.v6"),("2023-10-oct",".mi
 files=[("xushawn/train-binpacks-bt6",T.format(m,s,"")) for m,s in late]
 if os.environ["DATASET"]=="full":
     # BT6 labels for Jun/Jul 2023 too (split in two parts each), every BT6 search-tree file
-    # (the official stage uses all 17), and two splits of the BT4 base data for diversity.
+    # (the official stage uses all 17), and one split of the BT4 base data for diversity.
     files+=[("xushawn/train-binpacks-bt6",T.format(m,".min-v2.v6",f".part_{p}")) for m in ("2023-06-jun","2023-07-jul") for p in (0,1)]
     files+=[("xushawn/sf-searchtree-bt6",f"sf-searchtree-n200k.{i:03d}.relabel-BT6-1024x24x32h-swa-7000000.binpack") for i in range(17)]
-    files+=[("vondele/from_kaggle_2_relabel","T60T70wIsRightFarseerT60T74T75T76.split_0.relabel-BT4-tf13tune.binpack"),
-            ("vondele/from_kaggle_1_relabel","leela96-filt-v2.min.split_0.relabel-BT4-tf13tune.binpack")]
+    files+=[("vondele/from_kaggle_2_relabel","T60T70wIsRightFarseerT60T74T75T76.split_0.relabel-BT4-tf13tune.binpack")]
 else:
     files+=[("xushawn/sf-searchtree-bt6",f"sf-searchtree-n200k.{i:03d}.relabel-BT6-1024x24x32h-swa-7000000.binpack") for i in range(4)]
 for repo,f in files:
