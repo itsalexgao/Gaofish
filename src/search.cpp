@@ -1442,7 +1442,7 @@ moves_loop:  // When in check, search starts here
                 }
                 else
                     margin +=
-                      (mainHistory[us][move.raw()] + (*contHist[0])[movedPiece][move.to_sq()]) * 16
+                      (butterfly_entry(mainHistory, us, move, pos.threats_by(ALL_PIECES)) + (*contHist[0])[movedPiece][move.to_sq()]) * 16
                       / 1024;
 
                 // SEE based pruning for captures and checks.
@@ -1513,7 +1513,7 @@ moves_loop:  // When in check, search starts here
               capture
                 ? captureHistory[movedPiece][move.to_sq()][bool(
                     pos.threats_by(ALL_PIECES) & move.to_sq())][type_of(pos.piece_on(move.to_sq()))]
-                : mainHistory[us][move.raw()] + (*contHist[0])[movedPiece][move.to_sq()]
+                : butterfly_entry(mainHistory, us, move, pos.threats_by(ALL_PIECES)) + (*contHist[0])[movedPiece][move.to_sq()]
                     + (*contHist[1])[movedPiece][move.to_sq()];
             int singularMargin = (947 * depth + 970 * (ss->ttPv && !PvNode) * depth) / 1024;
             singularMargin +=
