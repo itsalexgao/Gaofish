@@ -118,6 +118,7 @@ struct Stack {
     PieceToHistory*           continuationHistory;
     PieceToCorrectionHistory* continuationCorrectionHistory;
     CaptureHistoryEntry*      captureEntry;
+    StatsEntry<i16, 7183>*    mainEntry;
     int                       ply;
     Move                      currentMove;
     Move                      excludedMove;
