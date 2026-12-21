@@ -1217,7 +1217,7 @@ Value Search::Worker::search(
 
     // Step 8. Razoring
     // If eval is really low, skip search entirely and return the qsearch value
-    if (allNode && eval < alpha - 339 * depth && !seekMate)
+    if (allNode && eval < alpha - 317 * depth && !seekMate)
     {
         // qsearch() would also search the excluded move, so fail low directly.
         if (excludedMove)
@@ -1235,23 +1235,23 @@ Value Search::Worker::search(
         futilityMult -= 20 * !ss->ttHit;
 
         Value futilityMargin = futilityMult * depth
-                             - (2790 * improving + 316 * opponentWorsening) * futilityMult / 1024
+                             - (2862 * improving + 316 * opponentWorsening) * futilityMult / 1024
                              + std::abs(correctionValue) / 187260;
 
         if (eval - futilityMargin >= beta)
-            return (702 * beta + 322 * eval) / 1024;
+            return (698 * beta + (1024 - 698) * eval) / 1024;
     }
 
     // Step 10. Null move search with verification search
     if (cutNode
-        && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 14 * depth - 46 * improving + 368
+        && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 18 * depth - 46 * improving + 337
         && !excludedMove && pos.non_pawn_material(us) && ss->ply >= nmpMinPly && beta >= -2028)
     {
         assert((ss - 1)->currentMove != Move::null());
 
         // Null move dynamic reduction based on depth
         // Odd threads reduce one ply less
-        Depth R = 7 + depth / 3 + std::clamp((ss->staticEval - beta) / 261, 0, ss->ply / 2)
+        Depth R = 7 + depth / 3 + std::clamp((ss->staticEval - beta) / 251, 0, ss->ply / 2)
                 - int(threadIdx & 1);
         R -= seekMate * R / 2;
         do_null_move(pos, ss);
@@ -1288,7 +1288,7 @@ Value Search::Worker::search(
         }
         // If the null move search only just failed low, a real move is likely
         // to hold beta, so search the rest of the node one ply shallower.
-        else if (nullValue < beta && nullValue >= beta - 57 && depth >= 2)
+        else if (nullValue < beta && nullValue >= beta - 59 && depth >= 2)
             depth -= 1 + (depth >= 12);
     }
 
@@ -1303,7 +1303,7 @@ Value Search::Worker::search(
     // Step 12. ProbCut
     // If we have a good enough capture (or queen promotion) and a reduced search
     // returns a value much above beta, we can (almost) safely prune the previous move.
-    probCutBeta = beta + 242 - 66 * improving;
+    probCutBeta = beta + 239 - 65 * improving;
     if (depth >= 3 && !is_decisive(beta) && !(is_valid(ttData.value) && ttData.value < probCutBeta))
     {
         assert(probCutBeta < VALUE_INFINITE && probCutBeta > beta);
@@ -1346,7 +1346,7 @@ Value Search::Worker::search(
 moves_loop:  // When in check, search starts here
 
     // Step 13. A small ProbCut idea
-    probCutBeta = beta + 404;
+    probCutBeta = beta + 408;
     if ((ttData.bound & BOUND_LOWER) && ttData.depth >= depth - 4 && ttData.value >= probCutBeta
         && !is_decisive(beta) && is_valid(ttData.value) && !is_decisive(ttData.value) && !seekMate)
         return probCutBeta;
@@ -1400,12 +1400,12 @@ moves_loop:  // When in check, search starts here
 
         // Decrease reduction for PvNodes
         if (PvNode)
-            r -= 532;
+            r -= 517;
 
         // Increase reduction for ttPv nodes
         // (*Scaler) Larger values scale well.
         if (ss->ttPv)
-            r += 958;
+            r += 961;
 
         // Step 15. Pruning at shallow depths.
         // Depth conditions are important for mate finding.
@@ -1420,7 +1420,7 @@ moves_loop:  // When in check, search starts here
 
             if (capture || givesCheck)
             {
-                int margin = 173 * depth;
+                int margin = 174 * depth;
 
                 if (capture)
                 {
@@ -1431,7 +1431,7 @@ moves_loop:  // When in check, search starts here
                     // Futility pruning for captures
                     if (!givesCheck && lmrDepth < 8)
                     {
-                        Value futilityValue = ss->staticEval + 234 + 238 * lmrDepth
+                        Value futilityValue = ss->staticEval + 226 + 241 * lmrDepth
                                             + PieceValue[capturedPiece] + 117 * captHist / 1024;
 
                         if (futilityValue <= alpha)
@@ -1515,7 +1515,7 @@ moves_loop:  // When in check, search starts here
                     pos.threats_by(ALL_PIECES) & move.to_sq())][type_of(pos.piece_on(move.to_sq()))]
                 : butterfly_entry(mainHistory, us, move, pos.threats_by(ALL_PIECES)) + (*contHist[0])[movedPiece][move.to_sq()]
                     + (*contHist[1])[movedPiece][move.to_sq()];
-            int singularMargin = (947 * depth + 970 * (ss->ttPv && !PvNode) * depth) / 1024;
+            int singularMargin = (962 * depth + 967 * (ss->ttPv && !PvNode) * depth) / 1024;
             singularMargin +=
               std::clamp(histScore / 1024, -singularMargin, std::min(singularMargin, 4));
             Value singularBeta  = ttData.value - singularMargin;
@@ -1529,7 +1529,7 @@ moves_loop:  // When in check, search starts here
             if (value < singularBeta)
             {
                 int corrValAdj   = std::abs(correctionValue) / 201447;
-                int doubleMargin = -2 + 191 * PvNode - 161 * !ttCapture - corrValAdj
+                int doubleMargin = -2 + 201 * PvNode - 158 * !ttCapture - corrValAdj
                                  - 383 * ttMoveHistory / 32768 - (ss->ply > rootDepth) * 37;
                 int tripleMargin =
                   70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
@@ -1603,30 +1603,30 @@ moves_loop:  // When in check, search starts here
         {
             // Decrease reduction for PvNodes (*Scaler)
             if (ss->ttPv)
-                r -= 3188 + PvNode * 986 + (is_valid(ttData.value) && ttData.value > alpha) * 889
+                r -= 3037 + PvNode * 991 + (is_valid(ttData.value) && ttData.value > alpha) * 911
                    + (ttData.depth >= depth) * (834 + cutNode * 933);
 
             // Base reduction offset to compensate for other tweaks
-            r += 696;
+            r += 723;
 
-            r -= moveCount * 70;
+            r -= moveCount * 68;
             r -= std::abs(correctionValue) / 25622;
 
             // Increase reduction for cut nodes
             if (cutNode)
-                r += (4267 + 1031 * !ttData.move) * std::clamp(49 - moveCount + depth, 0, 64) / 64;
+                r += (4194 + 1076 * !ttData.move) * std::clamp(49 - moveCount + depth, 0, 64) / 64;
 
             // Increase reduction if ttMove is a capture
             if (ttCapture)
-                r += 1057;
+                r += 1071;
 
             // Increase reduction if next ply has a lot of fail high
             if ((ss + 1)->cutoffCnt > 1)
-                r += 257 + 1061 * ((ss + 1)->cutoffCnt > 2) + 1154 * allNode;
+                r += 247 + 1087 * ((ss + 1)->cutoffCnt > 2) + 1177 * allNode;
 
             // For first picked move (ttMove) reduce reduction
             else if (move == ttData.move)
-                r -= 1909;
+                r -= 1900;
 
             if (capture)
                 ss->statScore =
@@ -1638,7 +1638,7 @@ moves_loop:  // When in check, search starts here
                               / 1024;
 
             // Decrease/increase reduction for moves with a good/bad history
-            r -= ss->statScore * 429 / 4096;
+            r -= ss->statScore * 404 / 4096;
 
             if (!capture && !is_decisive(alpha))
                 r += 3 * std::clamp(alpha - eval, -64, 96);
