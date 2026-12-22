@@ -110,3 +110,21 @@ against master side by side, one thread each, same position at the same moment:
 
 Depth is only a hint. A version that prunes more gets deeper without being smarter, and Stockfish
 solves almost all of WAC anyway. A change only counts if it also passes SPRT.
+
+### December 21 verified plan 2 results
+
+The following completed matches were read from the server's plan2.log and the individual fastchess logs.
+
+| Stage | Comparison | Games | W-L-D | Score | Elo ± reported 95% error | SPRT |
+|---|---|---:|---|---:|---:|---|
+| S1 | bundle2 vs sf-master-10aa82cd | 1,276 | 375-259-642 | 54.55% | +31.67 ±10.17 | H1 accepted |
+| S2 | bundle2-c4ea vs bundle2 | 8,000 | 2004-2000-3996 | 50.02% | +0.17 ±3.94 | cap reached without acceptance |
+| S4 | bundle2-tuned vs sf-master-10aa82cd | 1,322 | 385-267-670 | 54.46% | +31.09 ±9.92 | H1 accepted |
+| S5 | bundle2-tuned vs bundle2 | 5,788 | 1528-1403-2857 | 51.08% | +7.50 ±4.52 | H1 accepted |
+| S6 | bundle2-tuned vs sf-master-10aa82cd | 2,528 | 711-602-1215 | 52.16% | +14.99 ±6.56 | H1 accepted |
+
+S3 finished the 32-parameter SPSA tuning; the final candidate build is 9bdbbba4. S6 used 60+0.6, one thread per engine, 64 MB hash, paired UHO Lichess openings and nElo SPRT bounds [0,5]. Its final LLR was 2.95 and fastchess accepted H1.
+
+On the 40-position depth benchmark at 60 seconds, bundle2-tuned averaged depth 43.35 versus 40.67 for master. The WAC, Arasan and STS results were mixed. The match is the primary strength evidence.
+
+The eight-thread S7 test started at 17:33 PST on December 21 and was still running at 19:48 PST. Keep S7 separate until its stopping rule or game limit is reached.
