@@ -64,7 +64,7 @@ class MovePicker {
     const ButterflyHistory*      mainHistory;
     const LowPlyHistory*         lowPlyHistory;
     const CapturePieceToHistory* captureHistory;
-    const PieceToHistory**       continuationHistory;
+    const PieceToHistory**       continuationHistory = nullptr;
     const SharedHistories*       sharedHistory;
     Move                         ttMove;
     ExtMove *                    cur, *endCur, *endBadCaptures, *endBadMoves;
