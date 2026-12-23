@@ -189,6 +189,24 @@ using ContinuationCorrectionHistory = MultiArray<PieceToCorrectionHistory, PIECE
 
 using TTMoveHistory = StatsEntry<i16, 8192>;
 
+// ThreatCorrectionHistory is addressed by the side to move and a hash of which of
+// its pieces (by kind) are attacked by the opponent: pawns, minors, rooks, queens.
+constexpr int THREAT_CORRHIST_SIZE = 16384;  // has to be a power of 2
+using ThreatCorrectionHistory =
+  Stats<i16, CORRECTION_HISTORY_LIMIT, COLOR_NB, THREAT_CORRHIST_SIZE>;
+
+inline usize threat_corrhist_index(const Position& pos) {
+    const Color    us = pos.side_to_move();
+    const Bitboard t  = pos.threats_by(ALL_PIECES) & pos.pieces(us);
+    u64 h = (t & pos.pieces(PAWN)) * 0x9E3779B97F4A7C15ULL;
+    h ^= (t & pos.pieces(KNIGHT, BISHOP)) * 0xC2B2AE3D27D4EB4FULL;
+    h ^= (t & pos.pieces(ROOK)) * 0x165667B19E3779F9ULL;
+    h ^= (t & pos.pieces(QUEEN)) * 0xD6E8FEB86659FD93ULL;
+    h ^= h >> 29;
+    h *= 0xBF58476D1CE4E5B9ULL;
+    return (h >> 40) & (THREAT_CORRHIST_SIZE - 1);
+}
+
 struct ContinuationHistoryBlock {
     ContinuationHistory table[2][2];
 };
