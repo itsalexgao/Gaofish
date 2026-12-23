@@ -122,9 +122,10 @@ The following completed matches were read from the server's plan2.log and the in
 | S4 | bundle2-tuned vs sf-master-10aa82cd | 1,322 | 385-267-670 | 54.46% | +31.09 ±9.92 | H1 accepted |
 | S5 | bundle2-tuned vs bundle2 | 5,788 | 1528-1403-2857 | 51.08% | +7.50 ±4.52 | H1 accepted |
 | S6 | bundle2-tuned vs sf-master-10aa82cd | 2,528 | 711-602-1215 | 52.16% | +14.99 ±6.56 | H1 accepted |
+| S7 | bundle2-tuned vs sf-master-10aa82cd, 8 threads each | 2,316 | 646-538-1132 | 52.33% | +16.21 ±6.84 | H1 accepted |
 
 S3 finished the 32-parameter SPSA tuning; the final candidate build is 9bdbbba4. S6 used 60+0.6, one thread per engine, 64 MB hash, paired UHO Lichess openings and nElo SPRT bounds [0,5]. Its final LLR was 2.95 and fastchess accepted H1.
 
 On the 40-position depth benchmark at 60 seconds, bundle2-tuned averaged depth 43.35 versus 40.67 for master. The WAC, Arasan and STS results were mixed. The match is the primary strength evidence.
 
-The eight-thread S7 test started at 17:33 PST on December 21 and was still running at 19:48 PST. Keep S7 separate until its stopping rule or game limit is reached.
+S7 ran 10+0.1 with 8 threads and 64 MB hash per engine, 3 games at a time, SPRT [0,5]. It finished at 00:20 PST on December 22 with LLR 2.97 (pentanomial [0, 216, 622, 316, 4]), and plan 2 ended there. So bundle2-tuned passed against current master at short time control, at 60+0.6, and with 8 threads, all on gaovyx-server's SSE4.1 build. Also: try 2 (spsa1-tuned vs a7af0dc9) passed at 25,184 games, +2.77 ±2.24, LLR 2.94.
