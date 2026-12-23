@@ -504,7 +504,7 @@ ExtMove* MovePicker::generate_and_score() {
 
             // histories
             int value = 2 * butterfly_entry(*mainHistory, us, m, threats);
-            value += 2 * (*pawnHist)[pc][to];
+            value += 2 * (*pawnHist)[pc][to][bool(threats & to)];
             value += (*ch0)[pc][to];
             value += (*ch1)[pc][to];
             value += (*ch2)[pc][to];
