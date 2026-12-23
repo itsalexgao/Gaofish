@@ -700,8 +700,22 @@ bool Search::Worker::iterative_deepening() {
             double highBestMoveEffort = std::clamp(
               interpolate(i64(nodesEffort), i64(75800), i64(104510), 0.969, 0.714), 0.693, 0.838);
 
+            // Use the strongest root competitor's running score to allocate
+            // time around a close decision. This is available in single-PV
+            // search without paying for a second full PV at each iteration.
+            double rootDecisionTime = 1.0;
+            if (rootMoves.size() > 1 && rootDepth >= 8 && !is_decisive(rootMoves[0].score)
+                && rootMoves[0].averageScore != -VALUE_INFINITE)
+            {
+                Value alternative = -VALUE_INFINITE;
+                for (usize i = 1; i < rootMoves.size(); ++i)
+                    alternative = std::max(alternative, rootMoves[i].averageScore);
+                if (alternative != -VALUE_INFINITE)
+                    rootDecisionTime = rootMoves[0].averageScore - alternative <= 20 ? 1.18 : 0.75;
+            }
+
             double totalTime = mainThread->tm.optimum() * fallingEval * reduction
-                             * bestMoveInstability * highBestMoveEffort;
+                             * bestMoveInstability * highBestMoveEffort * rootDecisionTime;
 
             if (rootMoves.size() == 1)
                 // Cap used time to 0.5s for a better viewer experience
