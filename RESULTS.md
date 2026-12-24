@@ -148,6 +148,17 @@ openings, colors swapped, 8 games at a time per lane at nice 5) on gaovyx-server
 | Complexity time management: more time when root search score and static eval disagree | `research/complexity-tm` (ad66df41) | 600 | +0.6 ± 13.3 | [2, 60, 175, 61, 2] | SPRT [0, 5] running |
 | Quiet checks (up to 3, SEE >= 0) at the first quiescence ply | `research/qsearch-checks` (a64d3e62) | | | | pilot running |
 | PV recapture extension (even recaptures on the last capture square) | `research/pv-recapture-ext` (8fec0531) | | | | pilot queued |
+| Root-gap time allocation (Windows Codex): time x1.18 when the best root move's average leads the best alternative by <= 20, else x0.75 | `research/root-gap-time-allocation` (370a3dbd, pushed as d2cb0b30, same diff) | 600 (Windows PC, not the server) | +7.0 ± 13.5 | | SPRT [0, 5] on the server queued after the qsearch-checks pilot |
+
+**Windows PC Codex results (December 22-23), for the record:**
+
+- `research/near-alpha-plus-threat` (2e3a1479): +8.0 ± 10.5 in 1,000 games on the PC, but the
+  2,000-game confirmation on the server with a fresh seed came out **-6.3 ± 7.7** (473-509-1018).
+  Not an improvement. So `research/combined-root-time` (9e2f894b, near-alpha+threat plus root-gap)
+  was not tested further; root-gap is tested on its own instead.
+- LMR policy fit (`lmr-policy`, search-lmr-policy.cpp): **-17.7 ± 11.6** in 1,000 server games. Dropped.
+- Root-gap and complexity-tm both change only how time is spent, so if both pass they will be
+  tested stacked, since they could overlap.
 
 The LMR-audit dataset on the Windows PC turned out to have 3,834 labeled decisions with only 41
 positives, too few to train a learned reduction policy that could beat the hand-tuned one, so that
