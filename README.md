@@ -1,17 +1,37 @@
 # Gaofish
 
-Gaofish is Alex Gao's experimental fork of [Stockfish](https://github.com/official-stockfish/Stockfish).
-The goal is to see if any change can make it measurably stronger than official Stockfish,
-tested the same way Fishtest does it (fixed time control, balanced openings, SPRT).
+Gaofish is Alex Gao's fork of [Stockfish](https://github.com/official-stockfish/Stockfish), the
+strongest open-source chess engine. This branch (`master`) is the current best version, called
+bundle2-tuned (from `try/bundle2-tuned`, 9bdbbba4):
 
-Honest status: see [RESULTS.md](RESULTS.md). Nothing here is called "stronger" unless an SPRT
-test with error bars says so. Stockfish is tuned by thousands of contributors on a huge
-distributed test farm, so any gain here is expected to be small, if there is one at all.
+- Stockfish master from 2026-12-20 (10aa82cd)
+- 18 search and time patches from Stockfish's Fishtest that had passed testing but weren't in
+  Stockfish yet, plus the newer net nn-010925df405f
+- 32 search constants retuned with SPSA (30,000 game pairs at 5+0.05)
 
-- The working name is set in one place: `engineName` in `src/misc.cpp`.
+Tested head to head against unmodified Stockfish 10aa82cd on gaovyx-server (SSE4.1 build), UHO
+openings with colors swapped, SPRT with normalized-Elo bounds [0, 5]. All three tests passed:
+
+| Time control | Threads | Games | Elo ± 95% |
+|---|---:|---:|---|
+| 10+0.1 | 1 | 1,322 | +31.1 ± 9.9 |
+| 60+0.6 | 1 | 2,528 | +15.0 ± 6.6 |
+| 10+0.1 | 8 | 2,316 | +16.2 ± 6.8 |
+
+What that means honestly: Gaofish is a bit stronger than the Stockfish it started from, on this
+one machine. Most of the gain comes from other Stockfish contributors' patches that will likely
+land in Stockfish itself soon, so the lead will shrink as Stockfish moves on. It hasn't been tested
+on AVX2/AVX-512 builds yet.
+
+Every attempt, pass or fail, is logged in [RESULTS.md](RESULTS.md). Nothing is called "stronger"
+unless an SPRT test with error bars says so.
+
+- Build it the same way as Stockfish: `cd src && make -j profile-build` (the net downloads itself).
+- The engine name is set in one place: `engineName` in `src/misc.cpp`.
 - Test tools are in [lab/](lab/) (fastchess, UHO_Lichess_4852_v1 book, SPRT in normalized Elo).
-- All credit for the engine goes to the Stockfish developers (see [AUTHORS](AUTHORS)).
-  Gaofish is licensed under the GNU GPL v3, same as Stockfish (see [Copying.txt](Copying.txt)).
+- All credit for the engine goes to the Stockfish developers (see [AUTHORS](AUTHORS)) and the
+  Fishtest contributors whose patches are listed in RESULTS.md. Gaofish is licensed under the
+  GNU GPL v3, same as Stockfish (see [Copying.txt](Copying.txt)).
 
 ---
 

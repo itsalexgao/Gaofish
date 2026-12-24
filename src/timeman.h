@@ -23,6 +23,7 @@
 #include <limits>
 
 #include "misc.h"
+#include "position.h"
 
 namespace Stockfish {
 
@@ -40,6 +41,7 @@ class TimeManagement {
     void init(Search::LimitsType& limits,
               Color               us,
               int                 ply,
+              const Position&     pos,
               const OptionsMap&   options,
               double&             originalTimeAdjust);
 
