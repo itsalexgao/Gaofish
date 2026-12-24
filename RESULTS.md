@@ -26,10 +26,13 @@ Elo below is plain (logistic) Elo with its 95% error, as fastchess reports it; n
 | 1 | Bundle of 6 Fishtest patches that passed STC but aren't merged yet (new net nn-010925df405f, record eval gain, singular tree size, cut-node blending, deep cut ttPv tripleMargin, quiet-check SEE margin) | `try/bundle1` | 1,500 | +0.2 ± 9.8 | +0.4 ± 17.6 | [0, 5] | aborted at LLR -0.13: run stopped after 1h26m and 10% of games were lost on time at 9 games at a time |
 | 1b | Same bundle, rerun on the Mac Mini at 6 games at a time with a 100 ms time margin | `try/bundle1` | 300 | +13.9 ± 18.4 | +29.9 ± 39.3 | [0, 5] | moved: stopped at LLR 0.34 (no time losses) on 2026-12-19 when the test moved to gaovyx-server, since the Mac Mini kept going to sleep. Too few games to say anything |
 | 1c | Same bundle on gaovyx-server (both engines rebuilt there, x86-64-sse41-popcnt, gcc 15), 24 games at a time | `try/bundle1` | 4,866 | **+8.9 ± 5.0** | +17.2 ± 9.8 | [0, 5] | **H1 accepted (passed)**, LLR 2.95 after 1h46m (about 2,800 games an hour), no time losses |
-| 2 | SPSA tune of 17 search constants (10k pairs at 5+0.05), then the tuned values as constants vs master at 10+0.1 | `try/spsa1-tuned` (from `tune/spsa1`) | 21,398 so far | +2.3 ± 2.4 | +4.4 ± 4.7 | [0, 5] | stopped by mistake at 23,204 games (LLR 2.54), resumed from fastchess's saved state 2026-12-20 16:25, still running |
-| 3 | **bundle2**: latest Stockfish master (10aa82cd) + bundle1 + 12 more unmerged green Fishtest patches | `try/bundle2` | queued | | | [0, 5] | plan 2, stage 1 |
-| 3b | bundle2 with the newest green net nn-c4ea7c94357a instead of nn-010925df405f | `try/bundle2-c4ea` | queued | | | [0, 5], max 8,000 games | plan 2, stage 2 |
-| 4 | SPSA 2: 32 search constants on the better of 3/3b, 30,000 pairs at 5+0.05, then STC, 60+0.6 and 8-thread SPRTs vs master | `tune/spsa2` then `try/bundle2-tuned` | queued | | | [0, 5] | plan 2, stages 3-7 |
+| 2 | SPSA tune of 17 search constants (10k pairs at 5+0.05), then the tuned values as constants vs master a7af0dc9 at 10+0.1 | `try/spsa1-tuned` (from `tune/spsa1`) | about 23,800 | +2.7 ± 2.3 | +5.2 ± 4.5 | [0, 5] | **H1 accepted (passed)** 2026-12-20 17:06, after a stop and resume from fastchess's saved state. Superseded by 4 |
+| 3 | **bundle2**: latest Stockfish master (10aa82cd) + bundle1 + 12 more unmerged green Fishtest patches | `try/bundle2` | 1,276 | **+31.7 ± 10.2** | +59.7 ± 19.1 | [0, 5] | **H1 accepted (passed)** in 28 minutes |
+| 3b | bundle2 with the newest green net nn-c4ea7c94357a instead of nn-010925df405f | `try/bundle2-c4ea` | 8,000 | +0.2 ± 3.9 | +0.3 ± 7.6 | [0, 5], max 8,000 games | no decision (LLR -0.72), so the net stays nn-010925df405f |
+| 4 | **bundle2-tuned**: bundle2 + SPSA 2 (32 search constants, 30,000 pairs at 5+0.05) vs master 10aa82cd | `try/bundle2-tuned` (from `tune/spsa2`) | 1,322 | **+31.1 ± 9.9** | +59.0 ± 18.7 | [0, 5] | **H1 accepted (passed)** |
+| 4b | bundle2-tuned vs bundle2 (does SPSA 2 help on its own?) | `try/bundle2-tuned` | 5,788 | **+7.5 ± 4.5** | +14.9 ± 9.0 | [0, 5] | **H1 accepted (passed)** |
+| 4c | bundle2-tuned vs master 10aa82cd at **60+0.6**, Hash 64 | `try/bundle2-tuned` | 2,528 | **+15.0 ± 6.6** | +31.0 ± 13.5 | [0, 5] | **H1 accepted (passed)** in 5h35m |
+| 4d | bundle2-tuned vs master 10aa82cd with **8 threads** each, 10+0.1, Hash 64, 3 games at a time | `try/bundle2-tuned` | 2,316 | **+16.2 ± 6.8** | +33.6 ± 14.2 | [0, 5] | **H1 accepted (passed)** |
 | 5 | Net: fine-tune master's net nn-f12a5c2e781c on Colab (A100, 10.7B positions, bigger BT6 data mix, peak LR 5e-6), new net nn-b6f71bb64494 vs master's net, same 10aa82cd binary | `lab/net/` | 12,604 | -7.1 ± 3.3 | -13.1 ± 6.1 | [0, 2] | **H0 accepted (failed)**, LLR -2.95. The short trial (1.07B positions) was also -9.0 ± 12.0 over 1,000 games |
 
 ## Notes on each idea
@@ -163,3 +166,39 @@ openings, colors swapped, 8 games at a time per lane at nice 5) on gaovyx-server
 The LMR-audit dataset on the Windows PC turned out to have 3,834 labeled decisions with only 41
 positives, too few to train a learned reduction policy that could beat the hand-tuned one, so that
 idea was not tried.
+
+## Plan 2 results (finished 2026-12-22 00:20)
+
+`try/bundle2-tuned` beats current Stockfish master (10aa82cd) in every SPRT we ran: +31 Elo at 10+0.1,
++15 at 60+0.6, +16 with 8 threads. All of them passed [0, 5]. Things to keep in mind:
+
+- An SPRT that stops early overstates the Elo a bit (it stops on a lucky streak more often than an
+  unlucky one). The +31 at STC came from only about 1,300 games, so read it as "clearly better,
+  probably +20 to +30". The 60+0.6 result (+15 ± 6.6) is the most honest headline.
+- Almost all of the gain comes from other people's Fishtest patches that aren't merged yet. Some of
+  them only passed at STC on Fishtest and may fail at LTC there. As Stockfish merges them, the gap to
+  master will shrink. Our own part is the stacking, the porting and SPSA 2, which is worth +7.5 ± 4.5
+  at STC by itself (4b).
+- One box only: gaovyx-server, SSE4.1 build, with llama-servers running beside it.
+- The newest net (nn-c4ea7c94357a) was no better than nn-010925df405f here (+0.2 ± 3.9 over 8,000 games).
+
+### Depth and test suites
+
+Each version against master side by side, one thread, same moment, same load (`lab/measure.py`).
+Depth is the average over the 40 bench positions.
+
+| | depth 1s | depth 10s | depth 60s | seldepth 60s | WAC 1s (/300) | Arasan 10s (/200) | STS 1s (% of max) |
+|---|---|---|---|---|---|---|---|
+| master a7af0dc9 | 18.6 | 29.9 | 40.0 | 49.6 | 277 | 164 | 95.7% |
+| bundle1 | 18.3 | 29.6 | 40.2 | 51.4 | 274 | 158 | 95.4% |
+| master 10aa82cd (run beside bundle2) | 18.3 | 30.2 | 40.8 | 48.6 | 276 | 165 | 95.2% |
+| bundle2 | 18.3 | 29.8 | 41.9 | 53.4 | 273 | 167 | 94.6% |
+| master 10aa82cd (run beside bundle2-tuned) | 18.7 | 30.5 | 40.7 | 47.8 | 276 | 162 | 95.5% |
+| **bundle2-tuned** | **19.2** | **32.1** | **43.4** | **50.4** | 272 | **167** | 95.3% |
+
+What it says: bundle2-tuned searches about 1.6 plies deeper at 10s and 2.7 plies deeper at 60s at the
+same speed, so it does look further ahead in the same time. It finds 5 more of the 200 hard Arasan
+positions at 10s (167 vs 162). On the easy WAC tactics and the STS positional suite it's the same as
+master within noise (WAC 272 vs 276 and STS 95.3% vs 95.5%, both less than the run-to-run spread at 1s
+on a loaded box). So it's deeper and stronger in games, but these suites don't show it finding
+different best moves.
