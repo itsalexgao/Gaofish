@@ -1587,6 +1587,13 @@ moves_loop:  // When in check, search starts here
                 extension = -3;
         }
 
+        // Recapture extension at PV nodes: extend an even recapture on the square
+        // the opponent just captured on, so exchanges are resolved inside the main search.
+        if (PvNode && !rootNode && extension == 0 && capture && priorCapture && move.to_sq() == prevSq
+            && ss->ply < 2 * rootDepth && pos.see_ge(move, 0)
+            && std::abs(int(PieceValue[pos.piece_on(prevSq)]) - int(PieceValue[pos.captured_piece()])) < 200)
+            extension = 1;
+
         u64 nodeCount = rootNode ? u64(nodes) : 0;
 
         // Step 17. Make the move
