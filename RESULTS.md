@@ -130,3 +130,25 @@ S3 finished the 32-parameter SPSA tuning; the final candidate build is 9bdbbba4.
 On the 40-position depth benchmark at 60 seconds, bundle2-tuned averaged depth 43.35 versus 40.67 for master. The WAC, Arasan and STS results were mixed. The match is the primary strength evidence.
 
 S7 ran 10+0.1 with 8 threads and 64 MB hash per engine, 3 games at a time, SPRT [0,5]. It finished at 00:20 PST on December 22 with LLR 2.97 (pentanomial [0, 216, 622, 316, 4]), and plan 2 ended there. So bundle2-tuned passed against current master at short time control, at 60+0.6, and with 8 threads, all on gaovyx-server's SSE4.1 build. Also: try 2 (spsa1-tuned vs a7af0dc9) passed at 25,184 games, +2.77 ±2.24, LLR 2.94.
+
+## Big structural ideas vs bundle2-tuned (December 22-23)
+
+Bigger search changes than single-constant tweaks, each on its own `research/` branch off
+`try/bundle2-tuned` (9bdbbba4). Screened with 600-game pilots (300 pairs, 10+0.1, Hash 16, UHO
+openings, colors swapped, 8 games at a time per lane at nice 5) on gaovyx-server. A pilot at or above
+0 goes on to SPRT [0, 5] vs bundle2-tuned. Scripts and logs: `~/gaofish-work/bigideas/`.
+
+| Idea | Branch | Games | Elo ± 95% | Pentanomial | Result |
+|------|--------|------:|-----------|-------------|--------|
+| Threat correction history: new eval-correction table keyed by which of our pieces are attacked | `research/threat-corrhist` (d55f0302) | 600 | -9.3 ± 15.6 | [6, 81, 139, 71, 3] | dropped |
+| Continuation history for captures (ordering term + updates for captures) | `research/capture-conthist` (33a82cb8) | 600 | -4.1 ± 14.5 | [3, 75, 149, 72, 1] | dropped |
+| Null-move threat: reduce less for moves answering the null-move refutation, and under mate threat | `research/nmp-threat` (b074fd96) | 600 | -1.7 ± 14.6 | [1, 79, 144, 74, 2] | dropped |
+| TT-predicted node type: cut node with a failing-low TT upper bound treated as an all node | `research/tt-node-type` (32ecaee5) | 600 | -7.5 ± 15.8 | [5, 86, 129, 77, 3] | dropped |
+| Threat-indexed pawn history (destination attacked or not) | `research/threat-pawnhist` (ad4e9907) | 600 | -22.0 ± 13.8 | [3, 83, 166, 45, 3] | dropped (clearly worse) |
+| Complexity time management: more time when root search score and static eval disagree | `research/complexity-tm` (ad66df41) | 600 | +0.6 ± 13.3 | [2, 60, 175, 61, 2] | SPRT [0, 5] running |
+| Quiet checks (up to 3, SEE >= 0) at the first quiescence ply | `research/qsearch-checks` (a64d3e62) | | | | pilot running |
+| PV recapture extension (even recaptures on the last capture square) | `research/pv-recapture-ext` (8fec0531) | | | | pilot queued |
+
+The LMR-audit dataset on the Windows PC turned out to have 3,834 labeled decisions with only 41
+positives, too few to train a learned reduction policy that could beat the hand-tuned one, so that
+idea was not tried.
