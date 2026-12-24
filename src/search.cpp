@@ -922,7 +922,10 @@ Value Search::Worker::search(
 
     // Dive into quiescence search when the depth reaches zero
     if (depth <= 0)
+    {
+        ss->qsFirst = true;
         return qsearch<PvNode ? PV : NonPV>(pos, ss, alpha, beta);
+    }
 
     // Limit the depth if extensions made it too large
     depth = std::min(depth, MAX_PLY - 1);
@@ -1942,6 +1945,10 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
     Value bestValue, value, futilityBase;
     int   moveCount;
 
+    // True only at the first quiescence ply below the main search
+    const bool qsFirst = ss->qsFirst;
+    ss->qsFirst        = false;
+
     // Step 1. Initialize node
     if (PvNode)
     {
@@ -2096,6 +2103,43 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
                     alpha = value;
                 else
                     break;  // Fail high
+            }
+        }
+    }
+
+    // At the first quiescence ply, also try quiet checks that don't lose material,
+    // when the position is close enough to alpha for a check to matter.
+    if (qsFirst && !ss->inCheck && bestValue < beta && !is_loss(bestValue)
+        && !threads.stop.load(std::memory_order_relaxed) && pos.non_pawn_material(pos.side_to_move())
+        && ss->staticEval + 250 > alpha)
+    {
+        int checksTried = 0;
+        for (const Move m : MoveList<QUIETS>(pos))
+        {
+            if (m == ttData.move || !pos.gives_check(m) || !pos.legal(m) || !pos.see_ge(m, 0))
+                continue;
+            if (++checksTried > 3)
+                break;
+
+            moveCount++;
+            ss->mainEntry = nullptr;
+            do_move(pos, m, true, false, *ss);
+            value = -qsearch<nodeType>(pos, ss + 1, -beta, -alpha);
+            undo_move(pos, m);
+
+            if (value > bestValue)
+            {
+                bestValue = value;
+                if (value > alpha)
+                {
+                    bestMove = m;
+                    if (PvNode)
+                        ss->pv->update(m, (ss + 1)->pv);
+                    if (value < beta)
+                        alpha = value;
+                    else
+                        break;
+                }
             }
         }
     }
