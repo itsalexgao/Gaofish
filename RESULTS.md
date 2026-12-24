@@ -30,6 +30,7 @@ Elo below is plain (logistic) Elo with its 95% error, as fastchess reports it; n
 | 3 | **bundle2**: latest Stockfish master (10aa82cd) + bundle1 + 12 more unmerged green Fishtest patches | `try/bundle2` | queued | | | [0, 5] | plan 2, stage 1 |
 | 3b | bundle2 with the newest green net nn-c4ea7c94357a instead of nn-010925df405f | `try/bundle2-c4ea` | queued | | | [0, 5], max 8,000 games | plan 2, stage 2 |
 | 4 | SPSA 2: 32 search constants on the better of 3/3b, 30,000 pairs at 5+0.05, then STC, 60+0.6 and 8-thread SPRTs vs master | `tune/spsa2` then `try/bundle2-tuned` | queued | | | [0, 5] | plan 2, stages 3-7 |
+| 5 | Net: fine-tune master's net nn-f12a5c2e781c on Colab (A100, 10.7B positions, bigger BT6 data mix, peak LR 5e-6), new net nn-b6f71bb64494 vs master's net, same 10aa82cd binary | `lab/net/` | 12,604 | -7.1 ± 3.3 | -13.1 ± 6.1 | [0, 2] | **H0 accepted (failed)**, LLR -2.95. The short trial (1.07B positions) was also -9.0 ± 12.0 over 1,000 games |
 
 ## Notes on each idea
 
