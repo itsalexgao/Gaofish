@@ -148,10 +148,10 @@ openings, colors swapped, 8 games at a time per lane at nice 5) on gaovyx-server
 | Null-move threat: reduce less for moves answering the null-move refutation, and under mate threat | `research/nmp-threat` (b074fd96) | 600 | -1.7 ± 14.6 | [1, 79, 144, 74, 2] | dropped |
 | TT-predicted node type: cut node with a failing-low TT upper bound treated as an all node | `research/tt-node-type` (32ecaee5) | 600 | -7.5 ± 15.8 | [5, 86, 129, 77, 3] | dropped |
 | Threat-indexed pawn history (destination attacked or not) | `research/threat-pawnhist` (ad4e9907) | 600 | -22.0 ± 13.8 | [3, 83, 166, 45, 3] | dropped (clearly worse) |
-| Complexity time management: more time when root search score and static eval disagree | `research/complexity-tm` (ad66df41) | 600 | +0.6 ± 13.3 | [2, 60, 175, 61, 2] | SPRT [0, 5] running |
-| Quiet checks (up to 3, SEE >= 0) at the first quiescence ply | `research/qsearch-checks` (a64d3e62) | | | | pilot running |
-| PV recapture extension (even recaptures on the last capture square) | `research/pv-recapture-ext` (8fec0531) | | | | pilot queued |
-| Root-gap time allocation (Windows Codex): time x1.18 when the best root move's average leads the best alternative by <= 20, else x0.75 | `research/root-gap-time-allocation` (370a3dbd, pushed as d2cb0b30, same diff) | 600 (Windows PC, not the server) | +7.0 ± 13.5 | | SPRT [0, 5] on the server queued after the qsearch-checks pilot |
+| Complexity time management: more time when root search score and static eval disagree | `research/complexity-tm` (ad66df41) | 600 pilot + 5,526 SPRT | pilot +0.6 ± 13.3; SPRT **-5.2 ± 4.6** | SPRT [11, 683, 1459, 598, 12] | **failed** (H0 accepted, LLR -2.97) |
+| Quiet checks (up to 3, SEE >= 0) at the first quiescence ply | `research/qsearch-checks` (a64d3e62) | 600 | **+13.3 ± 13.9** | [2, 57, 158, 82, 1] | best pilot so far; SPRT [0, 5] running (16 games at a time) |
+| PV recapture extension (even recaptures on the last capture square) | `research/pv-recapture-ext` (8fec0531) | 600 | -9.3 ± 13.5 | [1, 76, 161, 62, 0] | dropped |
+| Root-gap time allocation (Windows Codex): time x1.18 when the best root move's average leads the best alternative by <= 20, else x0.75 | `research/root-gap-time-allocation` (370a3dbd, pushed as d2cb0b30, same diff) | 600 PC pilot + 4,140 server SPRT | PC pilot +7.0 ± 13.5; SPRT **-7.4 ± 5.3** | SPRT [11, 517, 1103, 425, 13] | **failed** (H0 accepted, LLR -2.95) |
 
 **Windows PC Codex results (December 22-23), for the record:**
 
