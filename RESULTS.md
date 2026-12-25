@@ -149,7 +149,7 @@ openings, colors swapped, 8 games at a time per lane at nice 5) on gaovyx-server
 | TT-predicted node type: cut node with a failing-low TT upper bound treated as an all node | `research/tt-node-type` (32ecaee5) | 600 | -7.5 ± 15.8 | [5, 86, 129, 77, 3] | dropped |
 | Threat-indexed pawn history (destination attacked or not) | `research/threat-pawnhist` (ad4e9907) | 600 | -22.0 ± 13.8 | [3, 83, 166, 45, 3] | dropped (clearly worse) |
 | Complexity time management: more time when root search score and static eval disagree | `research/complexity-tm` (ad66df41) | 600 pilot + 5,526 SPRT | pilot +0.6 ± 13.3; SPRT **-5.2 ± 4.6** | SPRT [11, 683, 1459, 598, 12] | **failed** (H0 accepted, LLR -2.97) |
-| Quiet checks (up to 3, SEE >= 0) at the first quiescence ply | `research/qsearch-checks` (a64d3e62) | 600 | **+13.3 ± 13.9** | [2, 57, 158, 82, 1] | best pilot so far; SPRT [0, 5] running (16 games at a time) |
+| Quiet checks (up to 3, SEE >= 0) at the first quiescence ply | `research/qsearch-checks` (a64d3e62) | 600 pilot + 7,112 SPRT | pilot +13.3 ± 13.9; SPRT **-3.8 ± 4.1** | SPRT [19, 864, 1860, 801, 12] | **failed** (H0 accepted, LLR -2.95) |
 | PV recapture extension (even recaptures on the last capture square) | `research/pv-recapture-ext` (8fec0531) | 600 | -9.3 ± 13.5 | [1, 76, 161, 62, 0] | dropped |
 | Root-gap time allocation (Windows Codex): time x1.18 when the best root move's average leads the best alternative by <= 20, else x0.75 | `research/root-gap-time-allocation` (370a3dbd, pushed as d2cb0b30, same diff) | 600 PC pilot + 4,140 server SPRT | PC pilot +7.0 ± 13.5; SPRT **-7.4 ± 5.3** | SPRT [11, 517, 1103, 425, 13] | **failed** (H0 accepted, LLR -2.95) |
 
@@ -202,3 +202,9 @@ positions at 10s (167 vs 162). On the easy WAC tactics and the STS positional su
 master within noise (WAC 272 vs 276 and STS 95.3% vs 95.5%, both less than the run-to-run spread at 1s
 on a loaded box). So it's deeper and stronger in games, but these suites don't show it finding
 different best moves.
+
+**Outcome of this round:** none of the 10 structural ideas or the 3 Windows Codex ideas beat
+bundle2-tuned. Every pilot that looked positive (near-alpha+threat +8.0, root-gap +7.0,
+qsearch-checks +13.3) came out negative in its full SPRT or confirmation, which is what pilot noise
+of about ±14 Elo looks like. With no passing idea there was nothing to combine. bundle2-tuned stays
+the main version on master.
