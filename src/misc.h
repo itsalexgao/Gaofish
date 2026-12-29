@@ -1,6 +1,6 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2022 The Stockfish developers (see AUTHORS file)
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -20,569 +20,689 @@
 #define MISC_H_INCLUDED
 
 #include <algorithm>
-#include <array>
-#include <atomic>
 #include <cassert>
 #include <chrono>
-#include <cstddef>
-#include <cstdint>
-#include <exception>  // IWYU pragma: keep
-// IWYU pragma: no_include <__exception/terminate.h>
 #include <functional>
-#include <filesystem>
-#include <iosfwd>
-#include <optional>
+#include <mutex>
+#include <ostream>
 #include <string>
-#include <string_view>
-#include <type_traits>
 #include <vector>
+#include <iostream>
 
-#if !defined(NO_PREFETCH) && (defined(_MSC_VER) || defined(__INTEL_COMPILER))
-    #include <immintrin.h>
-#endif
+#include <cstdint>
+#include <cmath>
+#include <cctype>
+#include <sstream>
+#include <deque>
 
-#define stringify2(x) #x
-#define stringify(x) stringify2(x)
+#include "types.h"
 
 namespace Stockfish {
 
-using u64 = std::uint64_t;
-using u32 = std::uint32_t;
-using u16 = std::uint16_t;
-using u8  = std::uint8_t;
-
-using i64 = std::int64_t;
-using i32 = std::int32_t;
-using i16 = std::int16_t;
-using i8  = std::int8_t;
-
-using usize = std::size_t;
-using isize = std::ptrdiff_t;
-
-#if defined(__GNUC__) && defined(IS_64BIT)
-__extension__ using u128 = unsigned __int128;
-__extension__ using i128 = signed __int128;
-#endif
-
-std::string engine_version_info();
 std::string engine_info(bool to_uci = false);
 std::string compiler_info();
+void prefetch(void* addr);
+void start_logger(const std::string& fname);
+void* std_aligned_alloc(size_t alignment, size_t size);
+void std_aligned_free(void* ptr);
+void* aligned_large_pages_alloc(size_t size); // memory aligned by page size, min alignment: 4096 bytes
+void aligned_large_pages_free(void* mem); // nop if mem == nullptr
 
-// Prefetch hint enums for explicit call-site control.
-enum class PrefetchRw {
-    READ,
-    WRITE
-};
+void dbg_hit_on(bool b);
+void dbg_hit_on(bool c, bool b);
+void dbg_mean_of(int v);
+void dbg_print();
 
-// NOTE: PrefetchLoc controls locality / cache level, not whether a prefetch
-//       is issued. In particular, PrefetchLoc::NONE maps to a non-temporal /
-//       lowest-locality prefetch (Intel: _MM_HINT_NTA, GCC/Clang: locality = 0)
-//       and therefore still performs a prefetch. To completely disable
-//       prefetching, define NO_PREFETCH so that prefetch() becomes a no-op.
-enum class PrefetchLoc {
-    NONE,      // Non-temporal / no cache locality (still issues a prefetch)
-    LOW,       // Low locality (e.g. T2 / L2)
-    MODERATE,  // Moderate locality (e.g. T1 / L1)
-    HIGH       // High locality (e.g. T0 / closest cache)
-};
-
-// Preloads the given address into cache. This is a non-blocking
-// function that doesn't stall the CPU waiting for data to be loaded from memory,
-// which can be quite slow.
-#ifdef NO_PREFETCH
-template<PrefetchRw RW = PrefetchRw::READ, PrefetchLoc LOC = PrefetchLoc::HIGH>
-void prefetch(const void*) {}
-#elif defined(_MSC_VER) || defined(__INTEL_COMPILER)
-
-constexpr int get_intel_hint(PrefetchRw rw, PrefetchLoc loc) {
-    if (rw == PrefetchRw::WRITE)
-    #ifdef _MM_HINT_ET0
-        return _MM_HINT_ET0;
-    #else
-        // Fallback when write-prefetch hint is not available: use T0
-        return _MM_HINT_T0;
-    #endif
-    switch (loc)
-    {
-    case PrefetchLoc::NONE :
-        return _MM_HINT_NTA;
-    case PrefetchLoc::LOW :
-        return _MM_HINT_T2;
-    case PrefetchLoc::MODERATE :
-        return _MM_HINT_T1;
-    case PrefetchLoc::HIGH :
-        return _MM_HINT_T0;
-    default :
-        return _MM_HINT_T0;
-    }
-}
-
-template<PrefetchRw RW = PrefetchRw::READ, PrefetchLoc LOC = PrefetchLoc::HIGH>
-void prefetch(const void* addr) {
-    _mm_prefetch(static_cast<const char*>(addr), get_intel_hint(RW, LOC));
-}
+/// Debug macro to write to std::err if NDEBUG flag is set, and do nothing otherwise
+#if defined(NDEBUG)
+#define debug 1 && std::cerr
 #else
-template<PrefetchRw RW = PrefetchRw::READ, PrefetchLoc LOC = PrefetchLoc::HIGH>
-void prefetch(const void* addr) {
-    __builtin_prefetch(addr, static_cast<int>(RW), static_cast<int>(LOC));
-}
+#define debug 0 && std::cerr
 #endif
 
-void start_logger(const std::filesystem::path& fname);
+inline void hit_any_key() {
+#ifndef NDEBUG
+  debug << "Hit any key to continue..." << std::endl << std::flush;
+  system("read");   // on Windows, should be system("pause");
+#endif
+}
 
-std::optional<usize> str_to_size_t(const std::string& s);
-
-std::string           utf8_from_wstring(std::wstring_view s);
-std::filesystem::path path_from_utf8(const std::string& path);
-
-// Reads the file as bytes.
-// Returns std::nullopt if the file does not exist.
-std::optional<std::string> read_file_to_string(const std::string& path);
-
-bool dbg_hit_on(bool cond, int slot = 0);
-i64  dbg_mean_of(i64 value, int slot = 0);
-i64  dbg_stdev_of(i64 value, int slot = 0);
-i64  dbg_extremes_of(i64 value, int slot = 0);
-void dbg_correl_of(i64 value1, i64 value2, int slot = 0);
-void dbg_print();
-void dbg_clear();
-
-using TimePoint = std::chrono::milliseconds::rep;  // A value in milliseconds
-static_assert(sizeof(TimePoint) == sizeof(i64), "TimePoint should be 64 bits");
+typedef std::chrono::milliseconds::rep TimePoint; // A value in milliseconds
+static_assert(sizeof(TimePoint) == sizeof(int64_t), "TimePoint should be 64 bits");
 inline TimePoint now() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
-      .count();
+  return std::chrono::duration_cast<std::chrono::milliseconds>
+        (std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-inline std::vector<std::string_view> split(std::string_view s, std::string_view delimiter) {
-    std::vector<std::string_view> res;
+template<class Entry, int Size>
+struct HashTable {
+  Entry* operator[](Key key) { return &table[(uint32_t)key & (Size - 1)]; }
 
-    if (s.empty())
-        return res;
-
-    usize begin = 0;
-    for (;;)
-    {
-        const usize end = s.find(delimiter, begin);
-        if (end == std::string_view::npos)
-            break;
-
-        res.emplace_back(s.substr(begin, end - begin));
-        begin = end + delimiter.size();
-    }
-
-    res.emplace_back(s.substr(begin));
-
-    return res;
-}
-
-void remove_whitespace(std::string& s);
-bool is_whitespace(std::string_view s);
-
-enum SyncCout {
-    IO_LOCK,
-    IO_UNLOCK
+private:
+  std::vector<Entry> table = std::vector<Entry>(Size); // Allocate on the heap
 };
+
+
+enum SyncCout { IO_LOCK, IO_UNLOCK };
 std::ostream& operator<<(std::ostream&, SyncCout);
 
 #define sync_cout std::cout << IO_LOCK
 #define sync_endl std::endl << IO_UNLOCK
 
-void sync_cout_start();
-void sync_cout_end();
 
-// True if and only if the binary is compiled on a little-endian machine
-static inline const u16  Le             = 1;
-static inline const bool IsLittleEndian = *reinterpret_cast<const char*>(&Le) == 1;
+// align_ptr_up() : get the first aligned element of an array.
+// ptr must point to an array of size at least `sizeof(T) * N + alignment` bytes,
+// where N is the number of elements in the array.
+template <uintptr_t Alignment, typename T>
+T* align_ptr_up(T* ptr)
+{
+  static_assert(alignof(T) < Alignment);
 
-
-// std::swap is not constexpr until C++20
-template<typename T>
-constexpr void swap_constexpr(T& a, T& b) {
-    T tmp = a;
-    a     = b;
-    b     = tmp;
+  const uintptr_t ptrint = reinterpret_cast<uintptr_t>(reinterpret_cast<char*>(ptr));
+  return reinterpret_cast<T*>(reinterpret_cast<char*>((ptrint + (Alignment - 1)) / Alignment * Alignment));
 }
 
 
-template<typename T, usize MaxSize>
+// IsLittleEndian : true if and only if the binary is compiled on a little endian machine
+static inline const union { uint32_t i; char c[4]; } Le = { 0x01020304 };
+static inline const bool IsLittleEndian = (Le.c[0] == 4);
+
+
+// RunningAverage : a class to calculate a running average of a series of values.
+// For efficiency, all computations are done with integers.
+class RunningAverage {
+  public:
+
+      // Reset the running average to rational value p / q
+      void set(int64_t p, int64_t q)
+        { average = p * PERIOD * RESOLUTION / q; }
+
+      // Update average with value v
+      void update(int64_t v)
+        { average = RESOLUTION * v + (PERIOD - 1) * average / PERIOD; }
+
+      // Test if average is strictly greater than rational a / b
+      bool is_greater(int64_t a, int64_t b) const
+        { return b * average > a * (PERIOD * RESOLUTION); }
+
+      int64_t value() const
+        { return average / (PERIOD * RESOLUTION); }
+
+  private :
+      static constexpr int64_t PERIOD     = 4096;
+      static constexpr int64_t RESOLUTION = 1024;
+      int64_t average;
+};
+
+template <typename T, std::size_t MaxSize>
 class ValueList {
 
-   public:
-    usize size() const { return size_; }
-    int   ssize() const { return int(size_); }
-    void  push_back(const T& value) {
-        assert(size_ < MaxSize);
-        values_[size_++] = value;
-    }
-    // pushes back value if value < max
-    void push_back_if_lt(const T& value, const T& max) {
-        assert(size_ < MaxSize);
-        values_[size_] = value;
-        size_ += value < max;
-    }
-    const T* begin() const { return values_; }
-    const T* end() const { return values_ + size_; }
-    const T& operator[](int index) const { return values_[index]; }
+public:
+  std::size_t size() const { return size_; }
+  void resize(std::size_t newSize) { size_ = newSize; }
+  void push_back(const T& value) { values_[size_++] = value; }
+  T& operator[](std::size_t index) { return values_[index]; }
+  T* begin() { return values_; }
+  T* end() { return values_ + size_; }
+  const T& operator[](std::size_t index) const { return values_[index]; }
+  const T* begin() const { return values_; }
+  const T* end() const { return values_ + size_; }
 
-    T* make_space(usize count) {
-        T* result = &values_[size_];
-        size_ += count;
-        assert(size_ <= MaxSize);
-        return result;
+  void swap(ValueList& other) {
+    const std::size_t maxSize = std::max(size_, other.size_);
+    for (std::size_t i = 0; i < maxSize; ++i) {
+      std::swap(values_[i], other.values_[i]);
     }
+    std::swap(size_, other.size_);
+  }
 
-   private:
-    T     values_[MaxSize];
-    usize size_ = 0;
+private:
+  T values_[MaxSize];
+  std::size_t size_ = 0;
 };
 
+// This logger allows printing many parts in a region atomically
+// but doesn't block the threads trying to append to other regions.
+// Instead if some region tries to pring while other region holds
+// the lock the messages are queued to be printed as soon as the
+// current region releases the lock.
+struct SynchronizedRegionLogger
+{
+  using RegionId = std::uint64_t;
 
-template<typename T, usize Size, usize... Sizes>
-class MultiArray;
+  struct Region
+  {
+    friend struct SynchronizedRegionLogger;
 
-namespace Detail {
+    Region() :
+      logger(nullptr), region_id(0), is_held(false)
+    {
+    }
 
-template<typename T, usize Size, usize... Sizes>
-struct MultiArrayHelper {
-    using ChildType = MultiArray<T, Sizes...>;
+    Region(const Region&) = delete;
+    Region& operator=(const Region&) = delete;
+
+    Region(Region&& other) :
+      logger(other.logger), region_id(other.region_id), is_held(other.is_held)
+    {
+      other.logger = nullptr;
+      other.is_held = false;
+    }
+
+    Region& operator=(Region&& other) {
+      if (is_held && logger != nullptr)
+      {
+        logger->release_region(region_id);
+      }
+
+      logger = other.logger;
+      region_id = other.region_id;
+      is_held = other.is_held;
+
+      other.is_held = false;
+
+      return *this;
+    }
+
+    ~Region() { unlock(); }
+
+    void unlock() {
+      if (is_held) {
+        is_held = false;
+
+        if (logger != nullptr)
+          logger->release_region(region_id);
+      }
+    }
+
+    Region& operator << (std::ostream&(*pManip)(std::ostream&)) {
+      if (logger != nullptr)
+        logger->write(region_id, pManip);
+
+      return *this;
+    }
+
+    template <typename T>
+    Region& operator << (const T& value) {
+      if (logger != nullptr)
+        logger->write(region_id, value);
+
+      return *this;
+    }
+
+  private:
+    SynchronizedRegionLogger* logger;
+    RegionId region_id;
+    bool is_held;
+
+    Region(SynchronizedRegionLogger& log, RegionId id) :
+      logger(&log), region_id(id), is_held(true)
+    {
+    }
+  };
+
+private:
+  struct RegionBookkeeping
+  {
+    RegionBookkeeping(RegionId rid) : id(rid), is_held(true) {}
+
+    std::vector<std::string> pending_parts;
+    RegionId id;
+    bool is_held;
+  };
+
+  RegionId init_next_region()
+  {
+    static RegionId next_id = 0;
+
+    std::lock_guard lock(mutex);
+
+    const auto id = next_id++;
+    regions.emplace_back(id);
+
+    return id;
+  }
+
+  void write(RegionId id, std::ostream&(*pManip)(std::ostream&)) {
+    std::lock_guard lock(mutex);
+
+    if (regions.empty())
+      return;
+
+    if (id == regions.front().id) {
+      // We can just directly print to the output because
+      // we are at the front of the region queue.
+      out << *pManip;
+    } else {
+      // We have to schedule the print until previous regions are
+      // processed
+      auto* region = find_region_nolock(id);
+      if (region == nullptr)
+        return;
+
+      std::stringstream ss;
+      ss << *pManip;
+      region->pending_parts.emplace_back(std::move(ss).str());
+    }
+  }
+
+  template <typename T>
+  void write(RegionId id, const T& value) {
+    std::lock_guard lock(mutex);
+
+    if (regions.empty())
+      return;
+
+    if (id == regions.front().id) {
+      // We can just directly print to the output because
+      // we are at the front of the region queue.
+      out << value;
+    } else {
+      // We have to schedule the print until previous regions are
+      // processed
+      auto* region = find_region_nolock(id);
+      if (region == nullptr)
+        return;
+
+      std::stringstream ss;
+      ss << value;
+      region->pending_parts.emplace_back(std::move(ss).str());
+    }
+  }
+
+  std::ostream& out;
+
+  std::deque<RegionBookkeeping> regions;
+
+  std::mutex mutex;
+
+  RegionBookkeeping* find_region_nolock(RegionId id) {
+    // Linear search because the amount of concurrent regions should be small.
+    auto it = std::find_if(
+      regions.begin(),
+      regions.end(),
+      [id](const RegionBookkeeping& r) { return r.id == id; });
+
+    if (it == regions.end())
+      return nullptr;
+    else
+      return &*it;
+  }
+
+  void release_region(RegionId id) {
+    std::lock_guard lock(mutex);
+
+    auto* region = find_region_nolock(id);
+    if (region == nullptr)
+      return;
+
+    region->is_held = false;
+
+    process_backlog_nolock();
+  }
+
+  void process_backlog_nolock()
+  {
+    while(!regions.empty()) {
+      auto& region = regions.front();
+
+      for(auto& part : region.pending_parts) {
+        out << part;
+      }
+
+      // If the region is still held then we don't
+      // want to start printing stuff from the next region.
+      if (region.is_held)
+        break;
+
+      regions.pop_front();
+    }
+  }
+
+public:
+
+  SynchronizedRegionLogger(std::ostream& s) :
+    out(s)
+  {
+  }
+
+  [[nodiscard]] Region new_region() {
+    const auto id = init_next_region();
+    return Region(*this, id);
+  }
+
 };
 
-template<typename T, usize Size>
-struct MultiArrayHelper<T, Size> {
-    using ChildType = T;
-};
+extern SynchronizedRegionLogger sync_region_cout;
 
-template<typename To, typename From>
-constexpr bool is_strictly_assignable_v =
-  std::is_assignable_v<To&, From> && (std::is_same_v<To, From> || !std::is_convertible_v<From, To>);
+/// sigmoid(t, x0, y0, C, P, Q) implements a sigmoid-like function using only integers,
+/// with the following properties:
+///
+///  -  sigmoid is centered in (x0, y0)
+///  -  sigmoid has amplitude [-P/Q , P/Q] instead of [-1 , +1]
+///  -  limit is (y0 - P/Q) when t tends to -infinity
+///  -  limit is (y0 + P/Q) when t tends to +infinity
+///  -  the slope can be adjusted using C > 0, smaller C giving a steeper sigmoid
+///  -  the slope of the sigmoid when t = x0 is P/(Q*C)
+///  -  sigmoid is increasing with t when P > 0 and Q > 0
+///  -  to get a decreasing sigmoid, change sign of P
+///  -  mean value of the sigmoid is y0
+///
+/// Use <https://www.desmos.com/calculator/jhh83sqq92> to draw the sigmoid
 
+inline int64_t sigmoid(int64_t t, int64_t x0,
+                                  int64_t y0,
+                                  int64_t  C,
+                                  int64_t  P,
+                                  int64_t  Q)
+{
+   assert(C > 0);
+   assert(Q != 0);
+   return y0 + P * (t-x0) / (Q * (std::abs(t-x0) + C)) ;
 }
 
-// MultiArray is a generic N-dimensional array.
-// The template parameters (Size and Sizes) encode the dimensions of the array.
-template<typename T, usize Size, usize... Sizes>
-class MultiArray {
-    using ChildType = typename Detail::MultiArrayHelper<T, Size, Sizes...>::ChildType;
-    using ArrayType = std::array<ChildType, Size>;
-    ArrayType data_;
 
-   public:
-    using value_type             = typename ArrayType::value_type;
-    using size_type              = typename ArrayType::size_type;
-    using difference_type        = typename ArrayType::difference_type;
-    using reference              = typename ArrayType::reference;
-    using const_reference        = typename ArrayType::const_reference;
-    using pointer                = typename ArrayType::pointer;
-    using const_pointer          = typename ArrayType::const_pointer;
-    using iterator               = typename ArrayType::iterator;
-    using const_iterator         = typename ArrayType::const_iterator;
-    using reverse_iterator       = typename ArrayType::reverse_iterator;
-    using const_reverse_iterator = typename ArrayType::const_reverse_iterator;
+/// xorshift64star Pseudo-Random Number Generator
+/// This class is based on original code written and dedicated
+/// to the public domain by Sebastiano Vigna (2014).
+/// It has the following characteristics:
+///
+///  -  Outputs 64-bit numbers
+///  -  Passes Dieharder and SmallCrush test batteries
+///  -  Does not require warm-up, no zeroland to escape
+///  -  Internal state is a single 64-bit integer
+///  -  Period is 2^64 - 1
+///  -  Speed: 1.60 ns/call (Core i7 @3.40GHz)
+///
+/// For further analysis see
+///   <http://vigna.di.unimi.it/ftp/papers/xorshift.pdf>
 
-    constexpr auto&       at(size_type index) { return data_.at(index); }
-    constexpr const auto& at(size_type index) const { return data_.at(index); }
+static uint64_t string_hash(const std::string& str)
+{
+  uint64_t h = 525201411107845655ull;
 
-    constexpr auto& operator[](size_type index) noexcept {
-        assert(index < Size);
-        return data_[index];
-    }
-    constexpr const auto& operator[](size_type index) const noexcept {
-        assert(index < Size);
-        return data_[index];
-    }
+  for (auto c : str) {
+    h ^= static_cast<uint64_t>(c);
+    h *= 0x5bd1e9955bd1e995ull;
+    h ^= h >> 47;
+  }
 
-    constexpr auto&       front() noexcept { return data_.front(); }
-    constexpr const auto& front() const noexcept { return data_.front(); }
-    constexpr auto&       back() noexcept { return data_.back(); }
-    constexpr const auto& back() const noexcept { return data_.back(); }
-
-    auto*       data() { return data_.data(); }
-    const auto* data() const { return data_.data(); }
-
-    constexpr auto begin() noexcept { return data_.begin(); }
-    constexpr auto end() noexcept { return data_.end(); }
-    constexpr auto begin() const noexcept { return data_.begin(); }
-    constexpr auto end() const noexcept { return data_.end(); }
-    constexpr auto cbegin() const noexcept { return data_.cbegin(); }
-    constexpr auto cend() const noexcept { return data_.cend(); }
-
-    constexpr auto rbegin() noexcept { return data_.rbegin(); }
-    constexpr auto rend() noexcept { return data_.rend(); }
-    constexpr auto rbegin() const noexcept { return data_.rbegin(); }
-    constexpr auto rend() const noexcept { return data_.rend(); }
-    constexpr auto crbegin() const noexcept { return data_.crbegin(); }
-    constexpr auto crend() const noexcept { return data_.crend(); }
-
-    constexpr bool      empty() const noexcept { return data_.empty(); }
-    constexpr size_type size() const noexcept { return data_.size(); }
-    constexpr size_type max_size() const noexcept { return data_.max_size(); }
-
-    template<typename U>
-    void fill(const U& v) {
-        static_assert(Detail::is_strictly_assignable_v<T, U>,
-                      "Cannot assign fill value to entry type");
-        for (auto& ele : data_)
-            if constexpr (sizeof...(Sizes) == 0)
-                ele = v;
-            else
-                ele.fill(v);
-    }
-
-    constexpr void swap(MultiArray<T, Size, Sizes...>& other) noexcept { data_.swap(other.data_); }
-};
-
-// Wrapper around std::atomic<T> which uses relaxed accesses or plain
-// accesses, depending on the config. Intended use is e.g. wasm where
-// the overhead of atomic instructions can be significant, and we only
-// require non-tearing for the updates, while ensuring we use relaxed
-// accesses otherwise.
-template<typename T>
-class RelaxedAtomic {
-    static constexpr bool UseAtomic =
-#ifdef USE_SLOPPY_ATOMICS
-      !std::atomic<T>::is_always_lock_free || sizeof(T) > sizeof(usize);
-#else
-      true;
-#endif
-
-   public:
-    RelaxedAtomic() = default;
-    RelaxedAtomic(T val) :
-        inner(val) {}
-    RelaxedAtomic(const RelaxedAtomic& a) :
-        inner(static_cast<T>(a)) {}
-
-    T operator=(T val) {
-        this->store(val, std::memory_order_relaxed);
-        return val;
-    }
-
-    RelaxedAtomic& operator=(const RelaxedAtomic& a) {
-        this->store(static_cast<T>(a), std::memory_order_relaxed);
-        return *this;
-    }
-
-    operator T() const { return this->load(std::memory_order_relaxed); }
-
-    RelaxedAtomic& operator+=(T val) {
-        this->store(this->load(std::memory_order_relaxed) + val, std::memory_order_relaxed);
-        return *this;
-    }
-
-    RelaxedAtomic& operator++() { return *this += 1; }
-
-    RelaxedAtomic& operator--() { return *this -= 1; }
-
-    T operator++(int) {
-        T val = this->load(std::memory_order_relaxed);
-        this->store(val + 1, std::memory_order_relaxed);
-        return val;
-    }
-
-    T operator--(int) {
-        T val = this->load(std::memory_order_relaxed);
-        this->store(val - 1, std::memory_order_relaxed);
-        return val;
-    }
-
-    RelaxedAtomic& operator-=(T val) {
-        this->store(this->load(std::memory_order_relaxed) - val, std::memory_order_relaxed);
-        return *this;
-    }
-
-    T load(std::memory_order order) const {
-        assert(order == std::memory_order_relaxed);
-        if constexpr (UseAtomic)
-            return inner.load(order);
-        else
-            return inner;
-    }
-
-    void store(T val, std::memory_order order) {
-        assert(order == std::memory_order_relaxed);
-        if constexpr (UseAtomic)
-            inner.store(val, order);
-        else
-            inner = val;
-    }
-
-   private:
-    std::conditional_t<UseAtomic, std::atomic<T>, T> inner;
-};
-
-// xorshift64star Pseudo-Random Number Generator
-// This class is based on original code written and dedicated
-// to the public domain by Sebastiano Vigna (2014).
-// It has the following characteristics:
-//
-//  -  Outputs 64-bit numbers
-//  -  Passes Dieharder and SmallCrush test batteries
-//  -  Does not require warm-up, no zeroland to escape
-//  -  Internal state is a single 64-bit integer
-//  -  Period is 2^64 - 1
-//  -  Speed: 1.60 ns/call (Core i7 @3.40GHz)
-//
-// For further analysis see
-//   <http://vigna.di.unimi.it/ftp/papers/xorshift.pdf>
+  return h;
+}
 
 class PRNG {
 
-    u64 s;
+  uint64_t s;
 
-    u64 rand64() {
+  uint64_t rand64() {
 
-        s ^= s >> 12, s ^= s << 25, s ^= s >> 27;
-        return s * 2685821657736338717LL;
+    s ^= s >> 12, s ^= s << 25, s ^= s >> 27;
+    return s * 2685821657736338717LL;
+  }
+
+public:
+  PRNG() { set_seed_from_time(); }
+  PRNG(uint64_t seed) : s(seed) { assert(seed); }
+  PRNG(const std::string& seed) { set_seed(seed); }
+
+  template<typename T> T rand() { return T(rand64()); }
+
+  /// Special generator used to fast init magic numbers.
+  /// Output values only have 1/8th of their bits set on average.
+  template<typename T> T sparse_rand()
+  { return T(rand64() & rand64() & rand64()); }
+  // Returns a random number from 0 to n-1. (Not uniform distribution, but this is enough in reality)
+  uint64_t rand(uint64_t n) { return rand<uint64_t>() % n; }
+
+  // Return the random seed used internally.
+  uint64_t get_seed() const { return s; }
+
+  void set_seed(uint64_t seed) { s = seed; }
+
+  uint64_t next_random_seed()
+  {
+    uint64_t seed = 0;
+    for(int i = 0; i < 64; ++i)
+    {
+      const auto off = rand64() % 64;
+      seed |= (rand64() & (uint64_t(1) << off)) >> off;
+      seed <<= 1;
     }
+    return seed;
+  }
 
-   public:
-    PRNG(u64 seed) :
-        s(seed) {
-        assert(seed);
-    }
+  void set_seed_from_time()
+  {
+      set_seed(std::chrono::system_clock::now().time_since_epoch().count());
+  }
 
-    template<typename T>
-    T rand() {
-        return T(rand64());
+  void set_seed(const std::string& str)
+  {
+    if (str.empty())
+    {
+      set_seed_from_time();
     }
+    else if (std::all_of(str.begin(), str.end(), [](char c) { return std::isdigit(c);} )) {
+      set_seed(std::stoull(str));
+    }
+    else
+    {
+      set_seed(string_hash(str));
+    }
+  }
 };
 
-inline usize mul_hi64(u64 a, usize b) {
-#if defined(__GNUC__) && defined(IS_64BIT) && !defined(__wasm__)
-    return (u128(a) * u128(b)) >> 64;
+// Display a random seed. (For debugging)
+inline std::ostream& operator<<(std::ostream& os, PRNG& prng)
+{
+  os << "PRNG::seed = " << std::hex << prng.get_seed() << std::dec;
+  return os;
+}
+
+inline uint64_t mul_hi64(uint64_t a, uint64_t b) {
+#if defined(__GNUC__) && defined(IS_64BIT)
+    __extension__ typedef unsigned __int128 uint128;
+    return ((uint128)a * (uint128)b) >> 64;
 #else
-    u64 aL = u32(a), aH = a >> 32;
-    u64 bL = u32(b), bH = u64(b) >> 32;
-    u64 c1 = (aL * bL) >> 32;
-    u64 c2 = aH * bL + c1;
-    u64 c3 = aL * bH + u32(c2);
+    uint64_t aL = (uint32_t)a, aH = a >> 32;
+    uint64_t bL = (uint32_t)b, bH = b >> 32;
+    uint64_t c1 = (aL * bL) >> 32;
+    uint64_t c2 = aH * bL + c1;
+    uint64_t c3 = aL * bH + (uint32_t)c2;
     return aH * bH + (c2 >> 32) + (c3 >> 32);
 #endif
 }
 
-template<typename T1, typename T2>
-inline constexpr T2 interpolate(T1 x, T1 x0, T1 x1, T2 y0, T2 y1) {
-    assert(x0 != x1);
-    return T2(y0 + (y1 - y0) * (x - x0) / (x1 - x0));
-}
+// This bitset can be accessed concurrently, provided
+// the concurrent accesses are performed on distinct
+// instances of underlying type. That means the cuncurrent
+// accesses need to be spaced by at least
+// bits_per_bucket bits.
+// But at least best_concurrent_access_stride bits
+// is recommended to prevent false sharing.
+template <uint64_t N>
+struct LargeBitset
+{
+private:
+    constexpr static uint64_t cache_line_size = 64;
 
-u64 hash_bytes(const char*, usize);
+public:
+    using UnderlyingType = uint64_t;
 
-template<typename T>
-inline usize get_raw_data_hash(const T& value) {
-    // We must have no padding bytes because we're reinterpreting as char
-    static_assert(std::has_unique_object_representations_v<T>);
+    constexpr static uint64_t num_bits = N;
+    constexpr static uint64_t bits_per_bucket = 8 * sizeof(uint64_t);
+    constexpr static uint64_t num_buckets = (num_bits + bits_per_bucket - 1) / bits_per_bucket;
+    constexpr static uint64_t best_concurrent_access_stride = 8 * cache_line_size;
 
-    return static_cast<usize>(hash_bytes(reinterpret_cast<const char*>(&value), sizeof(value)));
-}
+    LargeBitset()
+    {
+        std::fill(std::begin(bits), std::end(bits), 0);
+    }
 
-template<typename T>
-inline void hash_combine(usize& seed, const T& v) {
-    usize x;
-    // For primitive types we avoid using the default hasher, which may be
-    // nondeterministic across program invocations
-    if constexpr (std::is_integral_v<T>)
-        x = v;
-    else
-        x = std::hash<T>{}(v);
-    seed ^= x + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-}
+    void set(uint64_t idx)
+    {
+        const uint64_t bucket = idx / bits_per_bucket;
+        const uint64_t bit = uint64_t(1) << (idx % bits_per_bucket);
+        bits[bucket] |= bit;
+    }
 
-inline u64 hash_string(const std::string& sv) { return hash_bytes(sv.data(), sv.size()); }
+    bool test(uint64_t idx) const
+    {
+        const uint64_t bucket = idx / bits_per_bucket;
+        const uint64_t bit = uint64_t(1) << (idx % bits_per_bucket);
+        return bits[bucket] & bit;
+    }
 
-struct CommandLine {
-   public:
-    CommandLine(int _argc, char** _argv);
+    uint64_t count() const
+    {
+        uint64_t c = 0;
+        uint64_t i = 0;
 
-    CommandLine(const CommandLine&)            = delete;
-    CommandLine& operator=(const CommandLine&) = delete;
-    CommandLine(CommandLine&&)                 = default;
-    CommandLine& operator=(CommandLine&&)      = default;
+        for (; i < num_buckets - 3; i += 4)
+        {
+            uint64_t c0 = popcount(bits[i+0]);
+            uint64_t c1 = popcount(bits[i+1]);
+            uint64_t c2 = popcount(bits[i+2]);
+            uint64_t c3 = popcount(bits[i+3]);
+            c0 += c1;
+            c2 += c3;
+            c += c0 + c2;
+        }
 
-    static std::filesystem::path get_binary_directory(std::filesystem::path argv0);
+        for (; i < num_buckets; ++i)
+        {
+            c += popcount(bits[i]);
+        }
 
-    int    argc;
-    char** argv;
+        return c;
+    }
 
-   private:
-#ifdef _WIN32
-    std::vector<std::string> argv_storage;
-    std::vector<char*>       argv_utf8;
-#endif
+private:
+    alignas(cache_line_size) UnderlyingType bits[num_buckets];
 };
 
-namespace Utility {
+/// Under Windows it is not possible for a process to run on more than one
+/// logical processor group. This usually means to be limited to use max 64
+/// cores. To overcome this, some special platform specific API should be
+/// called to set group affinity for each thread. Original code from Texel by
+/// Peter Österlund.
 
-template<typename T, typename Predicate>
-void move_to_front(std::vector<T>& vec, Predicate pred) {
-    auto it = std::find_if(vec.begin(), vec.end(), pred);
-
-    if (it != vec.end())
-        std::rotate(vec.begin(), it, it + 1);
+namespace WinProcGroup {
+  void bindThisThread(size_t idx);
 }
+
+// Returns a string that represents the current time. (Used for log output when learning evaluation function)
+std::string now_string();
+void sleep(int ms);
+
+namespace Algo {
+    // Fisher-Yates
+    template <typename Rng, typename T>
+    void shuffle(std::vector<T>& buf, Rng&& prng)
+    {
+        const auto size = buf.size();
+        for (uint64_t i = 0; i < size; ++i)
+            std::swap(buf[i], buf[prng.rand(size - i) + i]);
+    }
+
+    // split the string
+    inline std::vector<std::string> split(const std::string& input, char delimiter) {
+        std::istringstream stream(input);
+        std::string field;
+        std::vector<std::string> fields;
+
+        while (std::getline(stream, field, delimiter)) {
+            fields.push_back(field);
+        }
+
+        return fields;
+    }
 }
 
-#ifndef __has_builtin
-    #define __has_builtin(x) 0
-#endif
+// --------------------
+//       Path
+// --------------------
 
-#if defined(__GNUC__)
-    #define sf_always_inline inline __attribute__((always_inline))
-#elif defined(_MSC_VER)
-    #define sf_always_inline __forceinline
-#else
-    // plain inline for other compilers
-    #define sf_always_inline inline
-#endif
+// Something like Path class in C#. File name manipulation.
+// Match with the C# method name.
+struct Path
+{
+	// Combine the path name and file name and return it.
+	// If the folder name is not an empty string, append it if there is no'/' or'\\' at the end.
+	static std::string combine(const std::string& folder, const std::string& filename)
+	{
+		if (folder.length() >= 1 && *folder.rbegin() != '/' && *folder.rbegin() != '\\')
+			return folder + "/" + filename;
 
-#if defined(__clang__)
-    #define sf_assume(cond) __builtin_assume(cond)
-#elif defined(__GNUC__)
-    #if __GNUC__ >= 13
-        #define sf_assume(cond) __attribute__((assume(cond)))
-    #else
-        #define sf_assume(cond) \
-            do \
-            { \
-                if (!(cond)) \
-                    __builtin_unreachable(); \
-            } while (0)
-    #endif
-#elif defined(_MSC_VER)
-    #define sf_assume(cond) __assume(cond)
-#else
-    // do nothing for other compilers
-    #define sf_assume(cond)
-#endif
+		return folder + filename;
+	}
 
-#ifdef __GNUC__
-    #define sf_unreachable() __builtin_unreachable()
-#elif defined(_MSC_VER)
-    #define sf_unreachable() __assume(0)
-#else
-    #define sf_unreachable()
-#endif
+	// Get the file name part (excluding the folder name) from the full path expression.
+	static std::string get_file_name(const std::string& path)
+	{
+		// I don't know which "\" or "/" is used.
+		auto path_index1 = path.find_last_of("\\") + 1;
+		auto path_index2 = path.find_last_of("/") + 1;
+		auto path_index = std::max(path_index1, path_index2);
 
-#ifdef __GNUC__
-    #define RESTRICT __restrict__
-#elif defined(_MSC_VER)
-    #define RESTRICT __restrict
-#else
-    #define RESTRICT
-#endif
+		return path.substr(path_index);
+	}
+};
 
-#ifdef __clang__
-    #define UNROLLED_FOR(...) _Pragma("clang loop unroll(full)") for (__VA_ARGS__)
-#elif defined(__GNUC__)
-    #define UNROLLED_FOR(...) _Pragma("GCC unroll 32") for (__VA_ARGS__)
-#else
-    #define UNROLLED_FOR(...) for (__VA_ARGS__)
-#endif
+// It is ignored when new even though alignas is specified & because it is ignored when the STL container allocates memory,
+// A custom allocator used for that.
+template <typename T>
+class AlignedAllocator {
+public:
+  using value_type = T;
 
-void set_console_utf8();
+  AlignedAllocator() {}
+  AlignedAllocator(const AlignedAllocator&) {}
+  AlignedAllocator(AlignedAllocator&&) {}
 
-}  // namespace Stockfish
+  template <typename U> AlignedAllocator(const AlignedAllocator<U>&) {}
 
-#endif  // #ifndef MISC_H_INCLUDED
+  T* allocate(std::size_t n) { return (T*)std_aligned_alloc(alignof(T), n * sizeof(T)); }
+  void deallocate(T* p, std::size_t ) { std_aligned_free(p); }
+};
+
+template <typename T>
+class CacheLineAlignedAllocator {
+public:
+    using value_type = T;
+
+    constexpr static uint64_t cache_line_size = 64;
+
+    CacheLineAlignedAllocator() {}
+    CacheLineAlignedAllocator(const CacheLineAlignedAllocator&) {}
+    CacheLineAlignedAllocator(CacheLineAlignedAllocator&&) {}
+
+    template <typename U> CacheLineAlignedAllocator(const CacheLineAlignedAllocator<U>&) {}
+
+    T* allocate(std::size_t n) { return (T*)std_aligned_alloc(cache_line_size, n * sizeof(T)); }
+    void deallocate(T* p, std::size_t) { std_aligned_free(p); }
+};
+
+// --------------------
+//  Dependency Wrapper
+// --------------------
+
+namespace Dependency
+{
+  // In the Linux environment, if you getline() the text file is'\r\n'
+  // Since'\r' remains at the end, write a wrapper to remove this'\r'.
+  // So when calling getline() on fstream,
+  // just write getline() instead of std::getline() and use this function.
+  extern bool getline(std::ifstream& fs, std::string& s);
+}
+
+namespace CommandLine {
+  void init(int argc, char* argv[]);
+
+  extern std::string binaryDirectory;  // path of the executable directory
+  extern std::string workingDirectory; // path of the working directory
+}
+
+} // namespace Stockfish
+
+#endif // #ifndef MISC_H_INCLUDED

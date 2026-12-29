@@ -1,6 +1,6 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2022 The Stockfish developers (see AUTHORS file)
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -17,40 +17,39 @@
 */
 
 #include <iostream>
-#include <memory>
-#include <utility>
 
-#include "misc.h"
-#include "tune.h"
+#include "nnue/evaluate_nnue.h"
+
+#include "bitboard.h"
+#include "endgame.h"
+#include "position.h"
+#include "psqt.h"
+#include "search.h"
+#include "syzygy/tbprobe.h"
+#include "thread.h"
+#include "tt.h"
 #include "uci.h"
 
 using namespace Stockfish;
 
-#ifdef UNIVERSAL_BINARY
-namespace Stockfish {
-
-int main(int argc, char* argv[]);  // silence 'no previous declaration'
-
-__attribute__((used)) // keep main alive
-#endif
-
 int main(int argc, char* argv[]) {
-    std::cout << engine_info() << std::endl;
 
-    auto cli = CommandLine(argc, argv);
-    auto uci = std::make_unique<UCIEngine>(std::move(cli));
+  std::cout << engine_info() << std::endl;
 
-    Tune::init(uci->engine_options());
+  CommandLine::init(argc, argv);
+  UCI::init(Options);
+  Tune::init();
+  PSQT::init();
+  Bitboards::init();
+  Position::init();
+  Bitbases::init();
+  Endgames::init();
+  Threads.set(size_t(Options["Threads"]));
+  Search::clear(); // After threads are up
+  Eval::NNUE::init();
 
-    uci->loop();
+  UCI::loop(argc, argv);
 
-    return 0;
+  Threads.set(0);
+  return 0;
 }
-
-#ifdef UNIVERSAL_BINARY
-}  // namespace Stockfish
-
-    #ifdef UNIVERSAL_NEEDS_MAIN_SHIM
-int main(int argc, char* argv[]) { return Stockfish::main(argc, argv); }
-    #endif
-#endif
