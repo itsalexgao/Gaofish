@@ -1,6 +1,7 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2008 Tord Romstad (Glaurung author)
+  Copyright (C) 2008-2012 Marco Costalba, Joona Kiiski, Tord Romstad
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -16,91 +17,53 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#ifndef UCIOPTION_H_INCLUDED
+#if !defined(UCIOPTION_H_INCLUDED)
 #define UCIOPTION_H_INCLUDED
 
-#include <functional>
-#include <iosfwd>
 #include <map>
-#include <optional>
 #include <string>
 
-#include "misc.h"
+namespace UCI {
 
-namespace Stockfish {
-// Define a custom comparator, because the UCI options should be case-insensitive
+class Option;
+
+/// Custom comparator because UCI options should be case insensitive
 struct CaseInsensitiveLess {
-    bool operator()(const std::string&, const std::string&) const;
+  bool operator() (const std::string&, const std::string&) const;
 };
 
-class OptionsMap;
+/// Our options container is actually a std::map
+typedef std::map<std::string, Option, CaseInsensitiveLess> OptionsMap;
 
-// The Option class implements each option as specified by the UCI protocol
+/// Option class implements an option as defined by UCI protocol
 class Option {
-   public:
-    using OnChange = std::function<std::optional<std::string>(const Option&)>;
 
-    Option(OnChange = nullptr);
-    Option(bool v, OnChange = nullptr);
-    Option(const char* v, OnChange = nullptr);
-    Option(int v, int minv, int maxv, OnChange = nullptr);
-    Option(const char* v, const char* cur, OnChange = nullptr);
+  typedef void (Fn)(const Option&);
 
-    Option& operator=(const std::string&);
-    operator int() const;
-    operator std::string() const;
-    bool operator==(const char*) const;
-    bool operator!=(const char*) const;
+public:
+  Option(Fn* = NULL);
+  Option(bool v, Fn* = NULL);
+  Option(const char* v, Fn* = NULL);
+  Option(int v, int min, int max, Fn* = NULL);
 
-    friend std::ostream& operator<<(std::ostream&, const OptionsMap&);
+  Option& operator=(const std::string& v);
+  operator int() const;
+  operator std::string() const;
 
-    int operator<<(const Option&) = delete;
+private:
+  friend std::ostream& operator<<(std::ostream&, const OptionsMap&);
 
-   private:
-    friend class OptionsMap;
-    friend class Engine;
-    friend class Tune;
-
-
-    std::string       defaultValue, currentValue, type;
-    int               min = 0, max = 0;
-    usize             idx = 0;
-    OnChange          on_change;
-    const OptionsMap* parent = nullptr;
+  std::string defaultValue, currentValue, type;
+  int min, max;
+  size_t idx;
+  Fn* on_change;
 };
 
-class OptionsMap {
-   public:
-    using InfoListener = std::function<void(std::optional<std::string>)>;
+void init(OptionsMap&);
+void loop(const std::string&);
 
-    OptionsMap()                             = default;
-    OptionsMap(const OptionsMap&)            = delete;
-    OptionsMap(OptionsMap&&)                 = delete;
-    OptionsMap& operator=(const OptionsMap&) = delete;
-    OptionsMap& operator=(OptionsMap&&)      = delete;
+} // namespace UCI
 
-    void add_info_listener(InfoListener&&);
+extern UCI::OptionsMap Options;
 
-    void setoption(std::istringstream&);
-
-    const Option& operator[](const std::string&) const;
-
-    void add(const std::string&, const Option& option);
-
-    usize count(const std::string&) const;
-
-   private:
-    friend class Engine;
-    friend class Option;
-
-    friend std::ostream& operator<<(std::ostream&, const OptionsMap&);
-
-    // The options container is defined as a std::map
-    using OptionsStore = std::map<std::string, Option, CaseInsensitiveLess>;
-
-    OptionsStore options_map;
-    InfoListener info;
-};
-
-}
-#endif  // #ifndef UCIOPTION_H_INCLUDED
+#endif // !defined(UCIOPTION_H_INCLUDED)

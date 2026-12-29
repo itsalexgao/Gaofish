@@ -1,6 +1,7 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2008 Tord Romstad (Glaurung author)
+  Copyright (C) 2008-2012 Marco Costalba, Joona Kiiski, Tord Romstad
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -16,198 +17,150 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#include "ucioption.h"
-
 #include <algorithm>
 #include <cassert>
-#include <cctype>
-#include <cerrno>
 #include <cstdlib>
-#include <iostream>
 #include <sstream>
-#include <utility>
 
+#include "evaluate.h"
 #include "misc.h"
+#include "thread.h"
+#include "tt.h"
+#include "ucioption.h"
 
-namespace Stockfish {
+using std::string;
 
-bool CaseInsensitiveLess::operator()(const std::string& s1, const std::string& s2) const {
+UCI::OptionsMap Options; // Global object
 
-    return std::lexicographical_compare(
-      s1.begin(), s1.end(), s2.begin(), s2.end(),
-      [](unsigned char c1, unsigned char c2) { return std::tolower(c1) < std::tolower(c2); });
-}
+namespace UCI {
 
-void OptionsMap::add_info_listener(InfoListener&& message_func) { info = std::move(message_func); }
+/// 'On change' actions, triggered by an option's value change
+void on_logger(const Option& o) { start_logger(o); }
+void on_eval(const Option&) { Eval::init(); }
+void on_threads(const Option&) { Threads.read_uci_options(); }
+void on_hash_size(const Option& o) { TT.set_size(o); }
+void on_clear_hash(const Option&) { TT.clear(); }
 
-void OptionsMap::setoption(std::istringstream& is) {
-    std::string token, name, value;
 
-    is >> token;  // Consume the "name" token
+/// Our case insensitive less() function as required by UCI protocol
+bool ci_less(char c1, char c2) { return tolower(c1) < tolower(c2); }
 
-    // Read the option name (can contain spaces)
-    while (is >> token && token != "value")
-        name += (name.empty() ? "" : " ") + token;
-
-    // Read the option value (can contain spaces)
-    while (is >> token)
-        value += (value.empty() ? "" : " ") + token;
-
-    if (options_map.count(name))
-        options_map[name] = value;
-    else
-        sync_cout << "No such option: " << name << sync_endl;
-}
-
-const Option& OptionsMap::operator[](const std::string& name) const {
-    auto it = options_map.find(name);
-    assert(it != options_map.end());
-    return it->second;
-}
-
-// Inits options and assigns idx in the correct printing order
-void OptionsMap::add(const std::string& name, const Option& option) {
-    if (!options_map.count(name))
-    {
-        static usize insert_order = 0;
-
-        options_map[name] = option;
-
-        options_map[name].parent = this;
-        options_map[name].idx    = insert_order++;
-    }
-    else
-    {
-        std::cerr << "Option \"" << name << "\" was already added!" << std::endl;
-        std::exit(EXIT_FAILURE);
-    }
+bool CaseInsensitiveLess::operator() (const string& s1, const string& s2) const {
+  return std::lexicographical_compare(s1.begin(), s1.end(), s2.begin(), s2.end(), ci_less);
 }
 
 
-usize OptionsMap::count(const std::string& name) const { return options_map.count(name); }
+/// init() initializes the UCI options to their hard coded default values
+/// and initializes the default value of "Threads" and "Min Split Depth"
+/// parameters according to the number of CPU cores detected.
 
-Option::Option(const char* v, OnChange f) :
-    type("string"),
-    on_change(std::move(f)) {
-    defaultValue = currentValue = v;
+void init(OptionsMap& o) {
+
+  int cpus = std::min(cpu_count(), MAX_THREADS);
+  int msd = cpus < 8 ? 4 : 7;
+
+  o["Use Debug Log"]               = Option(false, on_logger);
+  o["Use Search Log"]              = Option(false);
+  o["Search Log Filename"]         = Option("SearchLog.txt");
+  o["Book File"]                   = Option("book.bin");
+  o["Best Book Move"]              = Option(false);
+  o["Mobility (Middle Game)"]      = Option(100, 0, 200, on_eval);
+  o["Mobility (Endgame)"]          = Option(100, 0, 200, on_eval);
+  o["Passed Pawns (Middle Game)"]  = Option(100, 0, 200, on_eval);
+  o["Passed Pawns (Endgame)"]      = Option(100, 0, 200, on_eval);
+  o["Space"]                       = Option(100, 0, 200, on_eval);
+  o["Aggressiveness"]              = Option(100, 0, 200, on_eval);
+  o["Cowardice"]                   = Option(100, 0, 200, on_eval);
+  o["Min Split Depth"]             = Option(msd, 4, 7, on_threads);
+  o["Max Threads per Split Point"] = Option(5, 4, 8, on_threads);
+  o["Threads"]                     = Option(cpus, 1, MAX_THREADS, on_threads);
+  o["Use Sleeping Threads"]        = Option(true, on_threads);
+  o["Hash"]                        = Option(32, 4, 8192, on_hash_size);
+  o["Clear Hash"]                  = Option(on_clear_hash);
+  o["Ponder"]                      = Option(true);
+  o["OwnBook"]                     = Option(false);
+  o["MultiPV"]                     = Option(1, 1, 500);
+  o["Skill Level"]                 = Option(20, 0, 20);
+  o["Emergency Move Horizon"]      = Option(40, 0, 50);
+  o["Emergency Base Time"]         = Option(200, 0, 30000);
+  o["Emergency Move Time"]         = Option(70, 0, 5000);
+  o["Minimum Thinking Time"]       = Option(20, 0, 5000);
+  o["Slow Mover"]                  = Option(100, 10, 1000);
+  o["UCI_Chess960"]                = Option(false);
+  o["UCI_AnalyseMode"]             = Option(false, on_eval);
 }
 
-Option::Option(bool v, OnChange f) :
-    type("check"),
-    on_change(std::move(f)) {
-    defaultValue = currentValue = v ? "true" : "false";
+
+/// operator<<() is used to print all the options default values in chronological
+/// insertion order (the idx field) and in the format defined by the UCI protocol.
+
+std::ostream& operator<<(std::ostream& os, const OptionsMap& om) {
+
+  for (size_t idx = 0; idx < om.size(); idx++)
+      for (OptionsMap::const_iterator it = om.begin(); it != om.end(); ++it)
+          if (it->second.idx == idx)
+          {
+              const Option& o = it->second;
+              os << "\noption name " << it->first << " type " << o.type;
+
+              if (o.type != "button")
+                  os << " default " << o.defaultValue;
+
+              if (o.type == "spin")
+                  os << " min " << o.min << " max " << o.max;
+
+              break;
+          }
+  return os;
 }
 
-Option::Option(OnChange f) :
-    type("button"),
-    on_change(std::move(f)) {}
 
-Option::Option(int v, int minv, int maxv, OnChange f) :
-    type("spin"),
-    min(minv),
-    max(maxv),
-    on_change(std::move(f)) {
-    defaultValue = currentValue = std::to_string(v);
-}
+/// Option c'tors and conversion operators
 
-Option::Option(const char* v, const char* cur, OnChange f) :
-    type("combo"),
-    on_change(std::move(f)) {
-    defaultValue = v;
-    currentValue = cur;
-}
+Option::Option(const char* v, Fn* f) : type("string"), min(0), max(0), idx(Options.size()), on_change(f)
+{ defaultValue = currentValue = v; }
+
+Option::Option(bool v, Fn* f) : type("check"), min(0), max(0), idx(Options.size()), on_change(f)
+{ defaultValue = currentValue = (v ? "true" : "false"); }
+
+Option::Option(Fn* f) : type("button"), min(0), max(0), idx(Options.size()), on_change(f)
+{}
+
+Option::Option(int v, int minv, int maxv, Fn* f) : type("spin"), min(minv), max(maxv), idx(Options.size()), on_change(f)
+{ std::ostringstream ss; ss << v; defaultValue = currentValue = ss.str(); }
+
 
 Option::operator int() const {
-    assert(type == "check" || type == "spin");
-    return type == "spin" ? std::stoi(currentValue) : currentValue == "true";
+  assert(type == "check" || type == "spin");
+  return (type == "spin" ? atoi(currentValue.c_str()) : currentValue == "true");
 }
 
 Option::operator std::string() const {
-    assert(type == "string");
-    return currentValue;
+  assert(type == "string");
+  return currentValue;
 }
 
-bool Option::operator==(const char* s) const {
-    assert(type == "combo");
-    return !CaseInsensitiveLess()(currentValue, s) && !CaseInsensitiveLess()(s, currentValue);
+
+/// operator=() updates currentValue and triggers on_change() action. It's up to
+/// the GUI to check for option's limits, but we could receive the new value from
+/// the user by console window, so let's check the bounds anyway.
+
+Option& Option::operator=(const string& v) {
+
+  assert(!type.empty());
+
+  if (   (type != "button" && v.empty())
+      || (type == "check" && v != "true" && v != "false")
+      || (type == "spin" && (atoi(v.c_str()) < min || atoi(v.c_str()) > max)))
+      return *this;
+
+  if (type != "button")
+      currentValue = v;
+
+  if (on_change)
+      (*on_change)(*this);
+
+  return *this;
 }
 
-bool Option::operator!=(const char* s) const { return !(*this == s); }
-
-static bool value_in_range(const std::string& v, int min, int max) {
-    if (v.empty())
-        return false;
-    errno                  = 0;
-    char*           end    = nullptr;
-    const long long result = std::strtoll(v.c_str(), &end, 10);
-    if (errno == ERANGE || *end != '\0')
-        return false;
-    return result >= min && result <= max;
-}
-
-// Updates currentValue and triggers on_change() action. It's up to
-// the GUI to check for option's limits, but we could receive the new value
-// from the user by console window, so let's check the bounds anyway.
-Option& Option::operator=(const std::string& v) {
-
-    assert(!type.empty());
-
-    if ((type != "button" && type != "string" && v.empty())
-        || (type == "check" && v != "true" && v != "false")
-        || (type == "spin" && !value_in_range(v, min, max)))
-        return *this;
-
-    if (type == "combo")
-    {
-        OptionsMap         comboMap;  // To have case insensitive compare
-        std::string        token;
-        std::istringstream ss(defaultValue);
-        while (ss >> token)
-            comboMap.add(token, Option());
-        if (!comboMap.count(v) || v == "var")
-            return *this;
-    }
-
-    if (type == "string")
-        currentValue = v == "<empty>" ? "" : v;
-    else if (type != "button")
-        currentValue = v;
-
-    if (on_change)
-    {
-        const auto ret = on_change(*this);
-
-        if (ret && parent != nullptr && parent->info != nullptr)
-            parent->info(ret);
-    }
-
-    return *this;
-}
-
-std::ostream& operator<<(std::ostream& os, const OptionsMap& om) {
-    for (usize idx = 0; idx < om.options_map.size(); ++idx)
-        for (const auto& it : om.options_map)
-            if (it.second.idx == idx)
-            {
-                const Option& o = it.second;
-                os << "\noption name " << it.first << " type " << o.type;
-
-                if (o.type == "check" || o.type == "combo")
-                    os << " default " << o.defaultValue;
-
-                else if (o.type == "string")
-                {
-                    std::string defaultValue = o.defaultValue.empty() ? "<empty>" : o.defaultValue;
-                    os << " default " << defaultValue;
-                }
-
-                else if (o.type == "spin")
-                    os << " default " << stoi(o.defaultValue) << " min " << o.min << " max "
-                       << o.max;
-
-                break;
-            }
-
-    return os;
-}
-}
+} // namespace UCI

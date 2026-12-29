@@ -1,6 +1,7 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2008 Tord Romstad (Glaurung author)
+  Copyright (C) 2008-2012 Marco Costalba, Joona Kiiski, Tord Romstad
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -16,485 +17,477 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#ifndef TYPES_H_INCLUDED
-    #define TYPES_H_INCLUDED
+#if !defined(TYPES_H_INCLUDED)
+#define TYPES_H_INCLUDED
 
-// When compiling with provided Makefile (e.g. for Linux and OSX), configuration
-// is done automatically. To get started type 'make help'.
-//
-// When Makefile is not used (e.g. with Microsoft Visual Studio) some switches
-// need to be set manually:
-//
-// -DNDEBUG      | Disable debugging mode. Always use this for release.
-//
-// -DNO_PREFETCH | Disable use of prefetch asm-instruction. You may need this to
-//               | run on some very old machines.
-//
-// -DUSE_POPCNT  | Add runtime support for use of popcnt asm-instruction. Works
-//               | only in 64-bit mode and requires hardware with popcnt support.
-//
-// -DUSE_PEXT    | Add runtime support for use of pext asm-instruction. Works
-//               | only in 64-bit mode and requires hardware with pext support.
+/// For Linux and OSX configuration is done automatically using Makefile. To get
+/// started type 'make help'.
+///
+/// For Windows, part of the configuration is detected automatically, but some
+/// switches need to be set manually:
+///
+/// -DNDEBUG      | Disable debugging mode. Use always.
+///
+/// -DNO_PREFETCH | Disable use of prefetch asm-instruction. A must if you want
+///               | the executable to run on some very old machines.
+///
+/// -DUSE_POPCNT  | Add runtime support for use of popcnt asm-instruction. Works
+///               | only in 64-bit mode. For compiling requires hardware with
+///               | popcnt support.
 
-    #include <cassert>
-    #include <cstddef>
-    #include <cstdint>
-    #include <type_traits>
-    #include "misc.h"
+#include <cctype>
+#include <climits>
+#include <cstdlib>
 
-    #if defined(_MSC_VER)
-        // Disable some silly and noisy warnings from MSVC compiler
-        #pragma warning(disable: 4127)  // Conditional expression is constant
-        #pragma warning(disable: 4146)  // Unary minus operator applied to unsigned type
-        #pragma warning(disable: 4800)  // Forcing value to bool 'true' or 'false'
-    #endif
+#include "platform.h"
 
-// Predefined macros hell:
-//
-// __GNUC__                Compiler is GCC, Clang or ICX
-// __clang__               Compiler is Clang or ICX
-// __INTEL_LLVM_COMPILER   Compiler is ICX
-// _MSC_VER                Compiler is MSVC
-// _WIN32                  Building on Windows (any)
-// _WIN64                  Building on Windows 64 bit
+#if defined(_WIN64)
+#  include <intrin.h> // MSVC popcnt and bsfq instrinsics
+#  define IS_64BIT
+#  define USE_BSFQ
+#endif
 
-    // Enforce minimum GCC version
-    #if defined(__GNUC__) && !defined(__clang__) \
-      && (__GNUC__ < 9 || (__GNUC__ == 9 && __GNUC_MINOR__ < 3))
-        #error "Stockfish requires GCC 9.3 or later for correct compilation"
-    #endif
+#if defined(USE_POPCNT) && defined(_MSC_VER) && defined(__INTEL_COMPILER)
+#  include <nmmintrin.h> // Intel header for _mm_popcnt_u64() intrinsic
+#endif
 
-    // Enforce minimum Clang version
-    #if defined(__clang__) && (__clang_major__ < 11)
-        #error "Stockfish requires Clang 11.0 or later for correct compilation"
-    #endif
+#if defined(_MSC_VER) || defined(__INTEL_COMPILER)
+#  define CACHE_LINE_ALIGNMENT __declspec(align(64))
+#else
+#  define CACHE_LINE_ALIGNMENT  __attribute__ ((aligned(64)))
+#endif
 
-    #define ASSERT_ALIGNED(ptr, alignment) assert(reinterpret_cast<uintptr_t>(ptr) % alignment == 0)
+#if defined(_MSC_VER)
+#  define FORCE_INLINE  __forceinline
+#elif defined(__GNUC__)
+#  define FORCE_INLINE  inline __attribute__((always_inline))
+#else
+#  define FORCE_INLINE  inline
+#endif
 
-    #if defined(_MSC_VER)
-        #if defined(_WIN64)      // No Makefile used
-            #include <intrin.h>  // Microsoft header for _BitScanForward64()
-            #define IS_64BIT
-        #endif
+#if defined(USE_POPCNT)
+const bool HasPopCnt = true;
+#else
+const bool HasPopCnt = false;
+#endif
 
-        #include <nmmintrin.h>  // Microsoft header for _mm_popcnt_u64()
-    #endif
+#if defined(IS_64BIT)
+const bool Is64Bit = true;
+#else
+const bool Is64Bit = false;
+#endif
 
-    #if defined(USE_PEXT)
-        #include <immintrin.h>  // Header for _pext_u64() intrinsic
-        #define pext(b, m) _pext_u64(b, m)
-        #define pdep(b, m) _pdep_u64(b, m)
-    #endif
+typedef uint64_t Key;
+typedef uint64_t Bitboard;
 
-namespace Stockfish {
+const int MAX_MOVES      = 192;
+const int MAX_PLY        = 100;
+const int MAX_PLY_PLUS_2 = MAX_PLY + 2;
 
-    #ifdef USE_POPCNT
-constexpr bool HasPopCnt = true;
-    #else
-constexpr bool HasPopCnt = false;
-    #endif
+const Bitboard FileABB = 0x0101010101010101ULL;
+const Bitboard FileBBB = FileABB << 1;
+const Bitboard FileCBB = FileABB << 2;
+const Bitboard FileDBB = FileABB << 3;
+const Bitboard FileEBB = FileABB << 4;
+const Bitboard FileFBB = FileABB << 5;
+const Bitboard FileGBB = FileABB << 6;
+const Bitboard FileHBB = FileABB << 7;
 
-    #ifdef USE_PEXT
-constexpr bool HasPext = true;
-    #else
-constexpr bool HasPext = false;
-    #endif
+const Bitboard Rank1BB = 0xFF;
+const Bitboard Rank2BB = Rank1BB << (8 * 1);
+const Bitboard Rank3BB = Rank1BB << (8 * 2);
+const Bitboard Rank4BB = Rank1BB << (8 * 3);
+const Bitboard Rank5BB = Rank1BB << (8 * 4);
+const Bitboard Rank6BB = Rank1BB << (8 * 5);
+const Bitboard Rank7BB = Rank1BB << (8 * 6);
+const Bitboard Rank8BB = Rank1BB << (8 * 7);
 
-    #ifdef IS_64BIT
-constexpr bool Is64Bit = true;
-    #else
-constexpr bool Is64Bit = false;
-    #endif
 
-using Key      = u64;
-using Bitboard = u64;
+/// A move needs 16 bits to be stored
+///
+/// bit  0- 5: destination square (from 0 to 63)
+/// bit  6-11: origin square (from 0 to 63)
+/// bit 12-13: promotion piece type - 2 (from KNIGHT-2 to QUEEN-2)
+/// bit 14-15: special move flag: promotion (1), en passant (2), castle (3)
+///
+/// Special cases are MOVE_NONE and MOVE_NULL. We can sneak these in because in
+/// any normal move destination square is always different from origin square
+/// while MOVE_NONE and MOVE_NULL have the same origin and destination square.
 
-constexpr int MAX_MOVES = 256;
-constexpr int MAX_PLY   = 246;
-constexpr int MAX_HIST  = 512;                         // must be power of two
-static_assert(MAX_HIST >= MAX_PLY + 10 + 50 * 2 + 1);  // search depth + 50 move rule hist
-
-enum Color : u8 {
-    WHITE,
-    BLACK,
-    COLOR_NB = 2
+enum Move {
+  MOVE_NONE = 0,
+  MOVE_NULL = 65
 };
 
-enum CastlingRights : u8 {
-    NO_CASTLING,
-    WHITE_OO,
-    WHITE_OOO = WHITE_OO << 1,
-    BLACK_OO  = WHITE_OO << 2,
-    BLACK_OOO = WHITE_OO << 3,
-
-    KING_SIDE      = WHITE_OO | BLACK_OO,
-    QUEEN_SIDE     = WHITE_OOO | BLACK_OOO,
-    WHITE_CASTLING = WHITE_OO | WHITE_OOO,
-    BLACK_CASTLING = BLACK_OO | BLACK_OOO,
-    ANY_CASTLING   = WHITE_CASTLING | BLACK_CASTLING,
-
-    CASTLING_RIGHT_NB = 16
+enum MoveType {
+  NORMAL    = 0,
+  PROMOTION = 1 << 14,
+  ENPASSANT = 2 << 14,
+  CASTLE    = 3 << 14
 };
 
-enum Bound : u8 {
-    BOUND_NONE,
-    BOUND_UPPER,
-    BOUND_LOWER,
-    BOUND_EXACT = BOUND_UPPER | BOUND_LOWER
+enum CastleRight {  // Defined as in PolyGlot book hash key
+  CASTLES_NONE = 0,
+  WHITE_OO     = 1,
+  WHITE_OOO    = 2,
+  BLACK_OO     = 4,
+  BLACK_OOO    = 8,
+  ALL_CASTLES  = 15
 };
 
-// Value is used as an alias for int, this is done to differentiate between a search
-// value and any other integer value. The values used in search are always supposed
-// to be in the range (-VALUE_NONE, VALUE_NONE] and should not exceed this range.
-using Value = int;
+enum CastlingSide {
+  KING_SIDE,
+  QUEEN_SIDE
+};
 
-constexpr Value VALUE_ZERO     = 0;
-constexpr Value VALUE_DRAW     = 0;
-constexpr Value VALUE_NONE     = 32002;
-constexpr Value VALUE_INFINITE = 32001;
+enum ScaleFactor {
+  SCALE_FACTOR_DRAW   = 0,
+  SCALE_FACTOR_NORMAL = 64,
+  SCALE_FACTOR_MAX    = 128,
+  SCALE_FACTOR_NONE   = 255
+};
 
-constexpr Value VALUE_MATE             = 32000;
-constexpr Value VALUE_MATE_IN_MAX_PLY  = VALUE_MATE - MAX_PLY;
-constexpr Value VALUE_MATED_IN_MAX_PLY = -VALUE_MATE_IN_MAX_PLY;
+enum Bound {
+  BOUND_NONE  = 0,
+  BOUND_UPPER = 1,
+  BOUND_LOWER = 2,
+  BOUND_EXACT = BOUND_UPPER | BOUND_LOWER
+};
 
-constexpr Value VALUE_TB                 = VALUE_MATE_IN_MAX_PLY - 1;
-constexpr Value VALUE_TB_WIN_IN_MAX_PLY  = VALUE_TB - MAX_PLY;
-constexpr Value VALUE_TB_LOSS_IN_MAX_PLY = -VALUE_TB_WIN_IN_MAX_PLY;
+enum Value {
+  VALUE_ZERO      = 0,
+  VALUE_DRAW      = 0,
+  VALUE_KNOWN_WIN = 15000,
+  VALUE_MATE      = 30000,
+  VALUE_INFINITE  = 30001,
+  VALUE_NONE      = 30002,
+
+  VALUE_MATE_IN_MAX_PLY  =  VALUE_MATE - MAX_PLY,
+  VALUE_MATED_IN_MAX_PLY = -VALUE_MATE + MAX_PLY,
+
+  VALUE_ENSURE_INTEGER_SIZE_P = INT_MAX,
+  VALUE_ENSURE_INTEGER_SIZE_N = INT_MIN,
+
+  Mg = 0, Eg = 1,
+
+  PawnValueMg   = 198,   PawnValueEg   = 258,
+  KnightValueMg = 817,   KnightValueEg = 846,
+  BishopValueMg = 836,   BishopValueEg = 857,
+  RookValueMg   = 1270,  RookValueEg   = 1278,
+  QueenValueMg  = 2521,  QueenValueEg  = 2558
+};
+
+enum PieceType {
+  NO_PIECE_TYPE = 0, ALL_PIECES = 0,
+  PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6
+};
+
+enum Piece {
+  NO_PIECE = 16, // color_of(NO_PIECE) == NO_COLOR
+  W_PAWN = 1, W_KNIGHT =  2, W_BISHOP =  3, W_ROOK =  4, W_QUEEN =  5, W_KING =  6,
+  B_PAWN = 9, B_KNIGHT = 10, B_BISHOP = 11, B_ROOK = 12, B_QUEEN = 13, B_KING = 14
+};
+
+enum Color {
+  WHITE, BLACK, NO_COLOR
+};
+
+enum Depth {
+
+  ONE_PLY = 2,
+
+  DEPTH_ZERO          =  0 * ONE_PLY,
+  DEPTH_QS_CHECKS     = -1 * ONE_PLY,
+  DEPTH_QS_NO_CHECKS  = -2 * ONE_PLY,
+  DEPTH_QS_RECAPTURES = -5 * ONE_PLY,
+
+  DEPTH_NONE = -127 * ONE_PLY
+};
+
+enum Square {
+  SQ_A1, SQ_B1, SQ_C1, SQ_D1, SQ_E1, SQ_F1, SQ_G1, SQ_H1,
+  SQ_A2, SQ_B2, SQ_C2, SQ_D2, SQ_E2, SQ_F2, SQ_G2, SQ_H2,
+  SQ_A3, SQ_B3, SQ_C3, SQ_D3, SQ_E3, SQ_F3, SQ_G3, SQ_H3,
+  SQ_A4, SQ_B4, SQ_C4, SQ_D4, SQ_E4, SQ_F4, SQ_G4, SQ_H4,
+  SQ_A5, SQ_B5, SQ_C5, SQ_D5, SQ_E5, SQ_F5, SQ_G5, SQ_H5,
+  SQ_A6, SQ_B6, SQ_C6, SQ_D6, SQ_E6, SQ_F6, SQ_G6, SQ_H6,
+  SQ_A7, SQ_B7, SQ_C7, SQ_D7, SQ_E7, SQ_F7, SQ_G7, SQ_H7,
+  SQ_A8, SQ_B8, SQ_C8, SQ_D8, SQ_E8, SQ_F8, SQ_G8, SQ_H8,
+  SQ_NONE,
+
+  DELTA_N =  8,
+  DELTA_E =  1,
+  DELTA_S = -8,
+  DELTA_W = -1,
+
+  DELTA_NN = DELTA_N + DELTA_N,
+  DELTA_NE = DELTA_N + DELTA_E,
+  DELTA_SE = DELTA_S + DELTA_E,
+  DELTA_SS = DELTA_S + DELTA_S,
+  DELTA_SW = DELTA_S + DELTA_W,
+  DELTA_NW = DELTA_N + DELTA_W
+};
+
+enum File {
+  FILE_A, FILE_B, FILE_C, FILE_D, FILE_E, FILE_F, FILE_G, FILE_H
+};
+
+enum Rank {
+  RANK_1, RANK_2, RANK_3, RANK_4, RANK_5, RANK_6, RANK_7, RANK_8
+};
 
 
-constexpr bool is_valid(Value value) { return value != VALUE_NONE; }
+/// Score enum keeps a midgame and an endgame value in a single integer (enum),
+/// first LSB 16 bits are used to store endgame value, while upper bits are used
+/// for midgame value. Compiler is free to choose the enum type as long as can
+/// keep its data, so ensure Score to be an integer type.
+enum Score {
+  SCORE_ZERO = 0,
+  SCORE_ENSURE_INTEGER_SIZE_P = INT_MAX,
+  SCORE_ENSURE_INTEGER_SIZE_N = INT_MIN
+};
 
-constexpr bool is_win(Value value) {
-    assert(is_valid(value));
-    return value >= VALUE_TB_WIN_IN_MAX_PLY;
+inline Score make_score(int mg, int eg) { return Score((mg << 16) + eg); }
+
+/// Extracting the signed lower and upper 16 bits it not so trivial because
+/// according to the standard a simple cast to short is implementation defined
+/// and so is a right shift of a signed integer.
+inline Value mg_value(Score s) { return Value(((s + 32768) & ~0xffff) / 0x10000); }
+
+/// On Intel 64 bit we have a small speed regression with the standard conforming
+/// version, so use a faster code in this case that, although not 100% standard
+/// compliant it seems to work for Intel and MSVC.
+#if defined(IS_64BIT) && (!defined(__GNUC__) || defined(__INTEL_COMPILER))
+
+inline Value eg_value(Score s) { return Value(int16_t(s & 0xffff)); }
+
+#else
+
+inline Value eg_value(Score s) {
+  return Value((int)(unsigned(s) & 0x7fffu) - (int)(unsigned(s) & 0x8000u));
 }
 
-constexpr bool is_loss(Value value) {
-    assert(is_valid(value));
-    return value <= VALUE_TB_LOSS_IN_MAX_PLY;
+#endif
+
+#define ENABLE_SAFE_OPERATORS_ON(T)                                         \
+inline T operator+(const T d1, const T d2) { return T(int(d1) + int(d2)); } \
+inline T operator-(const T d1, const T d2) { return T(int(d1) - int(d2)); } \
+inline T operator*(int i, const T d) { return T(i * int(d)); }              \
+inline T operator*(const T d, int i) { return T(int(d) * i); }              \
+inline T operator-(const T d) { return T(-int(d)); }                        \
+inline T& operator+=(T& d1, const T d2) { d1 = d1 + d2; return d1; }        \
+inline T& operator-=(T& d1, const T d2) { d1 = d1 - d2; return d1; }        \
+inline T& operator*=(T& d, int i) { d = T(int(d) * i); return d; }
+
+#define ENABLE_OPERATORS_ON(T) ENABLE_SAFE_OPERATORS_ON(T)                  \
+inline T operator++(T& d, int) { d = T(int(d) + 1); return d; }             \
+inline T operator--(T& d, int) { d = T(int(d) - 1); return d; }             \
+inline T operator/(const T d, int i) { return T(int(d) / i); }              \
+inline T& operator/=(T& d, int i) { d = T(int(d) / i); return d; }
+
+ENABLE_OPERATORS_ON(Value)
+ENABLE_OPERATORS_ON(PieceType)
+ENABLE_OPERATORS_ON(Piece)
+ENABLE_OPERATORS_ON(Color)
+ENABLE_OPERATORS_ON(Depth)
+ENABLE_OPERATORS_ON(Square)
+ENABLE_OPERATORS_ON(File)
+ENABLE_OPERATORS_ON(Rank)
+
+/// Added operators for adding integers to a Value
+inline Value operator+(Value v, int i) { return Value(int(v) + i); }
+inline Value operator-(Value v, int i) { return Value(int(v) - i); }
+
+ENABLE_SAFE_OPERATORS_ON(Score)
+
+/// Only declared but not defined. We don't want to multiply two scores due to
+/// a very high risk of overflow. So user should explicitly convert to integer.
+inline Score operator*(Score s1, Score s2);
+
+/// Division of a Score must be handled separately for each term
+inline Score operator/(Score s, int i) {
+  return make_score(mg_value(s) / i, eg_value(s) / i);
 }
 
-constexpr bool is_decisive(Value value) { return is_win(value) || is_loss(value); }
-
-constexpr bool is_mate(Value value) {
-    assert(is_valid(value));
-    return value >= VALUE_MATE_IN_MAX_PLY;
+/// Weight score v by score w trying to prevent overflow
+inline Score apply_weight(Score v, Score w) {
+  return make_score((int(mg_value(v)) * mg_value(w)) / 0x100,
+                    (int(eg_value(v)) * eg_value(w)) / 0x100);
 }
 
-constexpr bool is_mated(Value value) {
-    assert(is_valid(value));
-    return value <= VALUE_MATED_IN_MAX_PLY;
+#undef ENABLE_OPERATORS_ON
+#undef ENABLE_SAFE_OPERATORS_ON
+
+namespace Zobrist {
+
+  extern Key psq[2][8][64]; // [color][pieceType][square / piece count]
+  extern Key enpassant[8];  // [file]
+  extern Key castle[16];    // [castleRight]
+  extern Key side;
+  extern Key exclusion;
+
+  void init();
 }
 
-constexpr bool is_mate_or_mated(Value value) { return is_mate(value) || is_mated(value); }
+CACHE_LINE_ALIGNMENT
 
-constexpr Value mate_in(int ply) { return VALUE_MATE - ply; }
+extern Score pieceSquareTable[16][64]; // [piece][square]
+extern Value PieceValue[2][18];        // [Mg / Eg][piece / pieceType]
+extern int SquareDistance[64][64];     // [square][square]
 
-constexpr Value mated_in(int ply) { return -VALUE_MATE + ply; }
-
-// In the code, we make the assumption that these values
-// are such that non_pawn_material() can be used to uniquely
-// identify the material on the board.
-constexpr Value PawnValue   = 208;
-constexpr Value KnightValue = 781;
-constexpr Value BishopValue = 825;
-constexpr Value RookValue   = 1276;
-constexpr Value QueenValue  = 2538;
-
-
-// clang-format off
-enum PieceType : u8 {
-    NO_PIECE_TYPE, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING,
-    ALL_PIECES = 0,
-    PIECE_TYPE_NB = 8
+struct MoveStack {
+  Move move;
+  int score;
 };
 
-enum Piece : u8 {
-    NO_PIECE,
-    W_PAWN = PAWN,     W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, W_KING,
-    B_PAWN = PAWN + 8, B_KNIGHT, B_BISHOP, B_ROOK, B_QUEEN, B_KING,
-    PIECE_NB = 16
-};
-// clang-format on
-
-constexpr Value PieceValue[PIECE_NB] = {
-  VALUE_ZERO, PawnValue, KnightValue, BishopValue, RookValue, QueenValue, VALUE_ZERO, VALUE_ZERO,
-  VALUE_ZERO, PawnValue, KnightValue, BishopValue, RookValue, QueenValue, VALUE_ZERO, VALUE_ZERO};
-
-using Depth = int;
-
-// The following DEPTH_ constants are used for transposition table entries
-// and quiescence search move generation stages. In regular search, the
-// depth stored in the transposition table is literal: the search depth
-// (effort) used to make the corresponding transposition table value. In
-// quiescence search, however, the transposition table entries only store
-// the current quiescence move generation stage (which should thus compare
-// lower than any regular search depth).
-constexpr Depth DEPTH_QS = 0;
-// For transposition table entries where no searching at all was done
-// (whether regular or qsearch) we use DEPTH_UNSEARCHED, which should thus
-// compare lower than any quiescence or regular depth. DEPTH_NONE is used
-// for the transposition table entry occupancy check (see tt.cpp), and
-// should thus be lower than DEPTH_UNSEARCHED.
-constexpr Depth DEPTH_UNSEARCHED = -2;
-constexpr Depth DEPTH_NONE       = -3;
-
-// clang-format off
-enum Square : u8 {
-    SQ_A1, SQ_B1, SQ_C1, SQ_D1, SQ_E1, SQ_F1, SQ_G1, SQ_H1,
-    SQ_A2, SQ_B2, SQ_C2, SQ_D2, SQ_E2, SQ_F2, SQ_G2, SQ_H2,
-    SQ_A3, SQ_B3, SQ_C3, SQ_D3, SQ_E3, SQ_F3, SQ_G3, SQ_H3,
-    SQ_A4, SQ_B4, SQ_C4, SQ_D4, SQ_E4, SQ_F4, SQ_G4, SQ_H4,
-    SQ_A5, SQ_B5, SQ_C5, SQ_D5, SQ_E5, SQ_F5, SQ_G5, SQ_H5,
-    SQ_A6, SQ_B6, SQ_C6, SQ_D6, SQ_E6, SQ_F6, SQ_G6, SQ_H6,
-    SQ_A7, SQ_B7, SQ_C7, SQ_D7, SQ_E7, SQ_F7, SQ_G7, SQ_H7,
-    SQ_A8, SQ_B8, SQ_C8, SQ_D8, SQ_E8, SQ_F8, SQ_G8, SQ_H8,
-    SQ_NONE,
-
-    SQUARE_ZERO = 0,
-    SQUARE_NB   = 64
-};
-// clang-format on
-
-static_assert(std::is_unsigned_v<std::underlying_type_t<Square>>);
-
-enum Direction : i8 {
-    NORTH = 8,
-    EAST  = 1,
-    SOUTH = -NORTH,
-    WEST  = -EAST,
-
-    NORTH_EAST = NORTH + EAST,
-    SOUTH_EAST = SOUTH + EAST,
-    SOUTH_WEST = SOUTH + WEST,
-    NORTH_WEST = NORTH + WEST
-};
-
-inline constexpr Direction operator-(Direction dir) { return Direction(-i8(dir)); }
-
-enum File : u8 {
-    FILE_A,
-    FILE_B,
-    FILE_C,
-    FILE_D,
-    FILE_E,
-    FILE_F,
-    FILE_G,
-    FILE_H,
-    FILE_NB
-};
-
-enum Rank : u8 {
-    RANK_1,
-    RANK_2,
-    RANK_3,
-    RANK_4,
-    RANK_5,
-    RANK_6,
-    RANK_7,
-    RANK_8,
-    RANK_NB
-};
-
-// Keep track of what a move changes on the board (used by NNUE)
-struct DirtyPiece {
-    Piece  pc;        // this is never allowed to be NO_PIECE
-    Square from, to;  // to should be SQ_NONE for promotions
-
-    // if {add,remove}_sq is SQ_NONE, {add,remove}_pc is allowed to be
-    // uninitialized
-    // castling uses add_sq and remove_sq to remove and add the rook
-    Square remove_sq, add_sq;
-    Piece  remove_pc, add_pc;
-};
-
-// Keep track of what threats change on the board (used by NNUE)
-struct DirtyThreat {
-    static constexpr int PcSqOffset         = 0;
-    static constexpr int ThreatenedSqOffset = 8;
-    static constexpr int ThreatenedPcOffset = 16;
-    static constexpr int PcOffset           = 20;
-
-    DirtyThreat() { /* don't initialize data */ }
-    DirtyThreat(u32 raw) :
-        data(raw) {}
-    DirtyThreat(Piece pc, Piece threatened_pc, Square pc_sq, Square threatened_sq, bool add) :
-        data((u32(add) << 31) | (pc << PcOffset) | (threatened_pc << ThreatenedPcOffset)
-             | (threatened_sq << ThreatenedSqOffset) | (pc_sq << PcSqOffset)) {}
-
-    Piece  pc() const { return static_cast<Piece>(data >> PcOffset & 0xf); }
-    Piece  threatened_pc() const { return static_cast<Piece>(data >> ThreatenedPcOffset & 0xf); }
-    Square threatened_sq() const { return static_cast<Square>(data >> ThreatenedSqOffset & 0xff); }
-    Square pc_sq() const { return static_cast<Square>(data >> PcSqOffset & 0xff); }
-    bool   add() const { return data >> 31; }
-    u32    raw() const { return data; }
-
-   private:
-    u32 data;
-};
-
-// A piece can be involved in at most 8 outgoing attacks and 16 incoming attacks.
-// Moving a piece also can reveal at most 8 discovered attacks.
-// This implies that a non-castling move can change at most (8 + 16) * 3 + 8 = 80 features.
-// By similar logic, a castling move can change at most (5 + 1 + 3 + 9) * 2 = 36 features.
-// Thus, 80 should work as an upper bound. Finally, 16 entries are added to accommodate
-// unmasked vector stores near the end of the list.
-
-using DirtyThreatList = ValueList<DirtyThreat, 96>;
-
-struct DirtyThreats {
-    DirtyThreatList list;
-};
-
-struct DirtyPawnPairs {
-    Bitboard before[COLOR_NB];
-    Bitboard after[COLOR_NB];
-};
-
-struct Dirties {
-    DirtyPiece     dirtyPiece;
-    DirtyThreats   dirtyThreats;
-    DirtyPawnPairs dirtyPawnPairs;
-};
-
-    #define ENABLE_INCR_OPERATORS_ON(T) \
-        constexpr T& operator++(T& d) { return d = T(int(d) + 1); } \
-        constexpr T& operator--(T& d) { return d = T(int(d) - 1); }
-
-ENABLE_INCR_OPERATORS_ON(PieceType)
-ENABLE_INCR_OPERATORS_ON(Square)
-ENABLE_INCR_OPERATORS_ON(File)
-ENABLE_INCR_OPERATORS_ON(Rank)
-
-    #undef ENABLE_INCR_OPERATORS_ON
-
-constexpr Direction operator+(Direction d1, Direction d2) { return Direction(int(d1) + int(d2)); }
-constexpr Direction operator*(int i, Direction d) { return Direction(i * int(d)); }
-
-// Additional operators to add a Direction to a Square
-constexpr Square  operator+(Square s, Direction d) { return Square(int(s) + int(d)); }
-constexpr Square  operator-(Square s, Direction d) { return Square(int(s) - int(d)); }
-constexpr Square& operator+=(Square& s, Direction d) { return s = s + d; }
-constexpr Square& operator-=(Square& s, Direction d) { return s = s - d; }
-
-// Toggle color
-constexpr Color operator~(Color c) { return Color(c ^ BLACK); }
-
-// Swap A1 <-> A8
-constexpr Square flip_rank(Square s) { return Square(s ^ SQ_A8); }
-
-// Swap A1 <-> H1
-constexpr Square flip_file(Square s) { return Square(s ^ SQ_H1); }
-
-// Swap color of piece B_KNIGHT <-> W_KNIGHT
-constexpr Piece operator~(Piece pc) { return Piece(pc ^ 8); }
-
-constexpr CastlingRights operator&(Color c, CastlingRights cr) {
-    return CastlingRights((c == WHITE ? WHITE_CASTLING : BLACK_CASTLING) & cr);
+inline bool operator<(const MoveStack& f, const MoveStack& s) {
+  return f.score < s.score;
 }
 
-constexpr Square make_square(File f, Rank r) { return Square((r << 3) + f); }
-
-constexpr Piece make_piece(Color c, PieceType pt) { return Piece((c << 3) + pt); }
-
-constexpr PieceType type_of(Piece pc) { return PieceType(pc & 7); }
-
-constexpr Color color_of(Piece pc) {
-    assert(pc != NO_PIECE);
-    return Color(pc >> 3);
+inline Color operator~(Color c) {
+  return Color(c ^ 1);
 }
 
-constexpr bool is_ok(Square s) { return s <= SQ_H8; }
+inline Square operator~(Square s) {
+  return Square(s ^ 56); // Vertical flip SQ_A1 -> SQ_A8
+}
 
-constexpr File file_of(Square s) { return File(s & 7); }
+inline Square operator|(File f, Rank r) {
+  return Square((r << 3) | f);
+}
 
-constexpr Rank rank_of(Square s) { return Rank(s >> 3); }
+inline Value mate_in(int ply) {
+  return VALUE_MATE - ply;
+}
 
-constexpr Square relative_square(Color c, Square s) { return Square(s ^ (c * 56)); }
+inline Value mated_in(int ply) {
+  return -VALUE_MATE + ply;
+}
 
-constexpr Rank relative_rank(Color c, Rank r) { return Rank(r ^ (c * 7)); }
+inline Piece make_piece(Color c, PieceType pt) {
+  return Piece((c << 3) | pt);
+}
 
-constexpr Rank relative_rank(Color c, Square s) { return relative_rank(c, rank_of(s)); }
+inline CastleRight make_castle_right(Color c, CastlingSide s) {
+  return CastleRight(WHITE_OO << ((s == QUEEN_SIDE) + 2 * c));
+}
 
-constexpr Direction pawn_push(Color c) { return c == WHITE ? NORTH : SOUTH; }
+inline PieceType type_of(Piece p)  {
+  return PieceType(p & 7);
+}
 
+inline Color color_of(Piece p) {
+  return Color(p >> 3);
+}
 
-// Based on a congruential pseudo-random number generator
-constexpr Key make_key(u64 seed) { return seed * 6364136223846793005ULL + 1442695040888963407ULL; }
+inline bool is_ok(Square s) {
+  return s >= SQ_A1 && s <= SQ_H8;
+}
 
+inline File file_of(Square s) {
+  return File(s & 7);
+}
 
-enum MoveType : u16 {
-    NORMAL,
-    PROMOTION  = 1 << 14,
-    EN_PASSANT = 2 << 14,
-    CASTLING   = 3 << 14
-};
+inline Rank rank_of(Square s) {
+  return Rank(s >> 3);
+}
 
-// A move needs 16 bits to be stored
-//
-// bit  0- 5: destination square (from 0 to 63)
-// bit  6-11: origin square (from 0 to 63)
-// bit 12-13: promotion piece type - 2 (from KNIGHT-2 to QUEEN-2)
-// bit 14-15: special move flag: promotion (1), en passant (2), castling (3)
-// NOTE: en passant bit is set only when a pawn can be captured
-//
-// Special cases are Move::none() and Move::null(). We can sneak these in because
-// in any normal move the destination square and origin square are always different,
-// but Move::none() and Move::null() have the same origin and destination square.
+inline Square mirror(Square s) {
+  return Square(s ^ 7); // Horizontal flip SQ_A1 -> SQ_H1
+}
 
-class Move {
-   public:
-    Move() = default;
-    constexpr explicit Move(u16 d) :
-        data(d) {}
+inline Square relative_square(Color c, Square s) {
+  return Square(s ^ (c * 56));
+}
 
-    constexpr Move(Square from, Square to) :
-        data((from << 6) + to) {}
+inline Rank relative_rank(Color c, Rank r) {
+  return Rank(r ^ (c * 7));
+}
 
-    template<MoveType T>
-    static constexpr Move make(Square from, Square to, PieceType pt = KNIGHT) {
-        return Move(T + ((pt - KNIGHT) << 12) + (from << 6) + to);
-    }
+inline Rank relative_rank(Color c, Square s) {
+  return relative_rank(c, rank_of(s));
+}
 
-    constexpr Square from_sq() const {
-        assert(is_ok());
-        return Square((data >> 6) & 0x3F);
-    }
+inline bool opposite_colors(Square s1, Square s2) {
+  int s = int(s1) ^ int(s2);
+  return ((s >> 3) ^ s) & 1;
+}
 
-    constexpr Square to_sq() const {
-        assert(is_ok());
-        return Square(data & 0x3F);
-    }
+inline int file_distance(Square s1, Square s2) {
+  return abs(file_of(s1) - file_of(s2));
+}
 
-    constexpr MoveType type_of() const { return MoveType(data & (3 << 14)); }
+inline int rank_distance(Square s1, Square s2) {
+  return abs(rank_of(s1) - rank_of(s2));
+}
 
-    constexpr PieceType promotion_type() const { return PieceType(((data >> 12) & 3) + KNIGHT); }
+inline int square_distance(Square s1, Square s2) {
+  return SquareDistance[s1][s2];
+}
 
-    constexpr bool is_ok() const { return none().data != data && null().data != data; }
+inline char file_to_char(File f) {
+  return char(f - FILE_A + int('a'));
+}
 
-    static constexpr Move null() { return Move(65); }
-    static constexpr Move none() { return Move(0); }
+inline char rank_to_char(Rank r) {
+  return char(r - RANK_1 + int('1'));
+}
 
-    constexpr bool operator==(const Move& m) const { return data == m.data; }
-    constexpr bool operator!=(const Move& m) const { return data != m.data; }
+inline Square pawn_push(Color c) {
+  return c == WHITE ? DELTA_N : DELTA_S;
+}
 
-    constexpr explicit operator bool() const { return data != 0; }
+inline Square from_sq(Move m) {
+  return Square((m >> 6) & 0x3F);
+}
 
-    constexpr u16 raw() const { return data; }
+inline Square to_sq(Move m) {
+  return Square(m & 0x3F);
+}
 
-    struct MoveHash {
-        usize operator()(const Move& m) const { return make_key(m.data); }
-    };
+inline MoveType type_of(Move m) {
+  return MoveType(m & (3 << 14));
+}
 
-    static constexpr int FromSqShift = 6;
-    static constexpr int ToSqShift   = 0;
+inline PieceType promotion_type(Move m) {
+  return PieceType(((m >> 12) & 3) + 2);
+}
 
-   protected:
-    u16 data;
-};
+inline Move make_move(Square from, Square to) {
+  return Move(to | (from << 6));
+}
 
-}  // namespace Stockfish
+template<MoveType T>
+inline Move make(Square from, Square to, PieceType pt = KNIGHT) {
+  return Move(to | (from << 6) | T | ((pt - KNIGHT) << 12)) ;
+}
 
-#endif  // #ifndef TYPES_H_INCLUDED
+inline bool is_ok(Move m) {
+  return from_sq(m) != to_sq(m); // Catches also MOVE_NULL and MOVE_NONE
+}
 
-#include "tune.h"  // Global visibility to tuning setup
+#include <string>
+
+inline const std::string square_to_string(Square s) {
+  char ch[] = { file_to_char(file_of(s)), rank_to_char(rank_of(s)), 0 };
+  return ch;
+}
+
+/// Our insertion sort implementation, works with pointers and iterators and is
+/// guaranteed to be stable, as is needed.
+template<typename T, typename K>
+void sort(K first, K last)
+{
+  T tmp;
+  K p, q;
+
+  for (p = first + 1; p < last; p++)
+  {
+      tmp = *p;
+      for (q = p; q != first && *(q-1) < tmp; --q)
+          *q = *(q-1);
+      *q = tmp;
+  }
+}
+
+#endif // !defined(TYPES_H_INCLUDED)

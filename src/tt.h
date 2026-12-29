@@ -1,6 +1,7 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2008 Tord Romstad (Glaurung author)
+  Copyright (C) 2008-2012 Marco Costalba, Joona Kiiski, Tord Romstad
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -16,113 +17,120 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#ifndef TT_H_INCLUDED
+#if !defined(TT_H_INCLUDED)
 #define TT_H_INCLUDED
 
-#include <tuple>
-
 #include "misc.h"
-#include "memory.h"
 #include "types.h"
 
-namespace Stockfish {
+/// The TTEntry is the class of transposition table entries
+///
+/// A TTEntry needs 128 bits to be stored
+///
+/// bit  0-31: key
+/// bit 32-63: data
+/// bit 64-79: value
+/// bit 80-95: depth
+/// bit 96-111: static value
+/// bit 112-127: margin of static value
+///
+/// the 32 bits of the data field are so defined
+///
+/// bit  0-15: move
+/// bit 16-20: not used
+/// bit 21-22: value type
+/// bit 23-31: generation
 
-class ThreadPool;
-struct Cluster;
+class TTEntry {
 
-// There is only one global hash table for the engine and all its threads.
-// For chess in particular, we even allow racy updates between threads to and
-// from the TT, as taking the time to synchronize access would cost thinking
-// time and thus Elo. As a hash table, collisions are possible and may cause
-// chess playing issues (bizarre blunders, faulty mate reports, etc). Fixing
-// these also loses Elo; however such risk decreases with larger TT size.
-//
-// We clearly separate TTData, a local copy of an entry, from TTWriter, which
-// writes to the global table.
+public:
+  void save(uint32_t k, Value v, Bound b, Depth d, Move m, int g, Value statV, Value statM) {
 
+    key32        = (uint32_t)k;
+    move16       = (uint16_t)m;
+    bound        = (uint8_t)b;
+    generation8  = (uint8_t)g;
+    value16      = (int16_t)v;
+    depth16      = (int16_t)d;
+    staticValue  = (int16_t)statV;
+    staticMargin = (int16_t)statM;
+  }
+  void set_generation(int g) { generation8 = (uint8_t)g; }
 
-// A copy of the data already in an entry (possibly collided). Probes and reads
-// are racy and non-atomic, possibly resulting in inconsistent data.
-struct TTData {
-    Move  move;
-    Value value, eval;
-    Depth depth;
-    Bound bound;
-    bool  is_pv;
+  uint32_t key() const              { return key32; }
+  Depth depth() const               { return (Depth)depth16; }
+  Move move() const                 { return (Move)move16; }
+  Value value() const               { return (Value)value16; }
+  Bound type() const                { return (Bound)bound; }
+  int generation() const            { return (int)generation8; }
+  Value static_value() const        { return (Value)staticValue; }
+  Value static_value_margin() const { return (Value)staticMargin; }
 
-    TTData() = delete;
-
-    // clang-format off
-    TTData(Move m, Value v, Value ev, Depth d, Bound b, bool pv) :
-        move(m),
-        value(v),
-        eval(ev),
-        depth(d),
-        bound(b),
-        is_pv(pv) {}
-    // clang-format on
+private:
+  uint32_t key32;
+  uint16_t move16;
+  uint8_t bound, generation8;
+  int16_t value16, depth16, staticValue, staticMargin;
 };
 
 
-// This is used to make racy, non-atomic writes to the global TT. Writes are
-// not "guaranteed": for chess reasons, we may decide the new data is less
-// important than the old.
-struct TTWriter {
-   public:
-    void write(Key k, Value v, bool pv, Bound b, Depth d, Move m, Value ev, u8 generation8);
-    void penalize(int penalty);  // decrement stored depth by the penalty
+/// This is the number of TTEntry slots for each cluster
+const int ClusterSize = 4;
 
-   private:
-    friend class TranspositionTable;
-    Cluster* cluster;
-    int      index;
-    TTWriter(Cluster* cl, int idx);
+
+/// TTCluster consists of ClusterSize number of TTEntries. Size of TTCluster
+/// must not be bigger than a cache line size. In case it is less, it should
+/// be padded to guarantee always aligned accesses.
+
+struct TTCluster {
+  TTEntry data[ClusterSize];
 };
 
+
+/// The transposition table class. This is basically just a huge array containing
+/// TTCluster objects, and a few methods for writing and reading entries.
 
 class TranspositionTable {
 
-   public:
-    ~TranspositionTable() { aligned_large_pages_free(table); }
+  TranspositionTable(const TranspositionTable&);
+  TranspositionTable& operator=(const TranspositionTable&);
 
-    // Set TT size in MiB
-    void resize(usize mbSize, ThreadPool& threads);
+public:
+  TranspositionTable();
+  ~TranspositionTable();
+  void set_size(size_t mbSize);
+  void clear();
+  void store(const Key posKey, Value v, Bound type, Depth d, Move m, Value statV, Value kingD);
+  TTEntry* probe(const Key posKey) const;
+  void new_search();
+  TTEntry* first_entry(const Key posKey) const;
+  void refresh(const TTEntry* tte) const;
 
-    // returns TT size in MiB
-    usize size();
-
-    // Re-initialize memory, multithreaded
-    void clear(ThreadPool& threads);
-
-    // Must be called at the beginning of each root search to track entry aging
-    void new_search();
-
-    // The current age, used when writing new data to the TT
-    u8 generation() const;
-
-    // Approximate what fraction of entries (permille) have been written to
-    // during this root search.
-    int hashfull(int maxAge = 0) const;
-
-    // `probe(key)` is the primary method: given a board position, we lookup
-    //  its entry in the table, and return a tuple of:
-    //   1) whether the entry already had data on this position
-    //   2) a copy of the prior data, if any (may be self-inconsistent due to races)
-    //   3) a writer object to the entry
-    std::tuple<bool, TTData, TTWriter> probe(const Key key) const;
-
-    // The hash function; its only external use is memory prefetching
-    Cluster* get_cluster(const Key key) const;
-
-   private:
-    friend struct TTEntry;
-
-    usize    clusterCount;
-    Cluster* table = nullptr;
-
-    u8 generation8 = 0;
+private:
+  size_t size;
+  TTCluster* entries;
+  uint8_t generation; // Size must be not bigger then TTEntry::generation8
 };
 
-}  // namespace Stockfish
+extern TranspositionTable TT;
 
-#endif  // #ifndef TT_H_INCLUDED
+
+/// TranspositionTable::first_entry() returns a pointer to the first entry of
+/// a cluster given a position. The lowest order bits of the key are used to
+/// get the index of the cluster.
+
+inline TTEntry* TranspositionTable::first_entry(const Key posKey) const {
+
+  return entries[((uint32_t)posKey) & (size - 1)].data;
+}
+
+
+/// TranspositionTable::refresh() updates the 'generation' value of the TTEntry
+/// to avoid aging. Normally called after a TT hit.
+
+inline void TranspositionTable::refresh(const TTEntry* tte) const {
+
+  const_cast<TTEntry*>(tte)->set_generation(generation);
+}
+
+#endif // !defined(TT_H_INCLUDED)

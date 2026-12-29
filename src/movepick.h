@@ -1,6 +1,7 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2008 Tord Romstad (Glaurung author)
+  Copyright (C) 2008-2012 Marco Costalba, Joona Kiiski, Tord Romstad
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -16,67 +17,48 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#ifndef MOVEPICK_H_INCLUDED
+#if !defined MOVEPICK_H_INCLUDED
 #define MOVEPICK_H_INCLUDED
 
 #include "history.h"
-#include "misc.h"
-#include "movegen.h"
+#include "position.h"
+#include "search.h"
 #include "types.h"
 
-namespace Stockfish {
 
-class Position;
+/// MovePicker class is used to pick one pseudo legal move at a time from the
+/// current position. The most important method is next_move(), which returns a
+/// new pseudo legal move each time it is called, until there are no moves left,
+/// when MOVE_NONE is returned. In order to improve the efficiency of the alpha
+/// beta algorithm, MovePicker attempts to return the moves which are most likely
+/// to get a cut-off first.
 
-enum Stages : i8;
-
-// The MovePicker class is used to pick one legal move at a time from the
-// current position. The most important method is next_move(), which emits one
-// new legal move on every call, until there are no moves left, when
-// Move::none() is returned. In order to improve the efficiency of the alpha-beta
-// algorithm, MovePicker attempts to return the moves which are most likely to get
-// a cut-off first.
 class MovePicker {
 
-   public:
-    MovePicker(const MovePicker&)            = delete;
-    MovePicker& operator=(const MovePicker&) = delete;
-    MovePicker(const Position&,
-               Move,
-               Depth,
-               const ButterflyHistory*,
-               const LowPlyHistory*,
-               const CapturePieceToHistory*,
-               const PieceToHistory**,
-               const SharedHistories*,
-               int);
-    MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
-    Move next_move();
-    void skip_quiet_moves();
+  MovePicker& operator=(const MovePicker&); // Silence a warning under MSVC
 
-   private:
-    template<typename Pred>
-    Move select(Pred);
-    template<GenType T>
-    ExtMove* generate_and_score();
+public:
+  MovePicker(const Position&, Move, Depth, const History&, Search::Stack*, Value);
+  MovePicker(const Position&, Move, Depth, const History&, Square);
+  MovePicker(const Position&, Move, const History&, PieceType);
+  template<bool SpNode> Move next_move();
 
-    const Position&              pos;
-    const ButterflyHistory*      mainHistory;
-    const LowPlyHistory*         lowPlyHistory;
-    const CapturePieceToHistory* captureHistory;
-    const PieceToHistory**       continuationHistory;
-    const SharedHistories*       sharedHistory;
-    Move                         ttMove;
-    ExtMove *                    cur, *endCur, *endBadCaptures, *endBadMoves;
-    Stages                       stage;
-    Stages                       first_stage;
-    int                          threshold;
-    Depth                        depth;
-    int                          ply;
-    bool                         skipQuiets = false;
-    ExtMove                      moves[MAX_MOVES];
+private:
+  void score_captures();
+  void score_noncaptures();
+  void score_evasions();
+  void generate_next();
+
+  const Position& pos;
+  const History& H;
+  Search::Stack* ss;
+  Depth depth;
+  Move ttMove;
+  MoveStack killers[2];
+  Square recaptureSquare;
+  int captureThreshold, phase;
+  MoveStack *cur, *end, *endQuiets, *endBadCaptures;
+  MoveStack moves[MAX_MOVES];
 };
 
-}  // namespace Stockfish
-
-#endif  // #ifndef MOVEPICK_H_INCLUDED
+#endif // !defined(MOVEPICK_H_INCLUDED)

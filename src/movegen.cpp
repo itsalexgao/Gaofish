@@ -1,6 +1,7 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2008 Tord Romstad (Glaurung author)
+  Copyright (C) 2008-2012 Marco Costalba, Joona Kiiski, Tord Romstad
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -16,282 +17,429 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#include "movegen.h"
-
 #include <cassert>
-#include <initializer_list>
 
-#include "attacks.h"
-#include "bitboard.h"
+#include "movegen.h"
 #include "position.h"
 
-#if defined(USE_AVX512ICL)
-    #include <immintrin.h>
-#endif
+/// Simple macro to wrap a very common while loop, no facny, no flexibility,
+/// hardcoded names 'mlist' and 'from'.
+#define SERIALIZE(b) while (b) (*mlist++).move = make_move(from, pop_lsb(&b))
 
-namespace Stockfish {
-
+/// Version used for pawns, where the 'from' square is given as a delta from the 'to' square
+#define SERIALIZE_PAWNS(b, d) while (b) { Square to = pop_lsb(&b); \
+                                         (*mlist++).move = make_move(to - (d), to); }
 namespace {
 
-#if defined(USE_AVX512ICL)
+  template<CastlingSide Side, bool Checks, bool Chess960>
+  MoveStack* generate_castle(const Position& pos, MoveStack* mlist, Color us) {
 
-template<Direction offset>
-inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
-    assert(popcount(to_bb) <= 8);  // <= 8 pawns per side
+    if (pos.castle_impeded(us, Side) || !pos.can_castle(make_castle_right(us, Side)))
+        return mlist;
 
-    const __m128i toSquares =
-      _mm_cvtepi8_epi16(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(to_bb, AllSquares)));
-    const __m128i fromSquares = _mm_subs_epi16(toSquares, _mm_set1_epi16(offset));
-    const __m128i moves       = _mm_or_si128(_mm_slli_epi16(fromSquares, Move::FromSqShift),
-                                             _mm_slli_epi16(toSquares, Move::ToSqShift));
+    // After castling, the rook and king final positions are the same in Chess960
+    // as they would be in standard chess.
+    Square kfrom = pos.king_square(us);
+    Square rfrom = pos.castle_rook_square(us, Side);
+    Square kto = relative_square(us, Side == KING_SIDE ? SQ_G1 : SQ_C1);
+    Bitboard enemies = pos.pieces(~us);
 
-    _mm_storeu_si128(reinterpret_cast<__m128i*>(moveList), moves);
-    return moveList + popcount(to_bb);
-}
+    assert(!pos.in_check());
 
-inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
-    assert(popcount(to_bb) <= 32);  // Q can attack up to 27 squares
+    const int K = Chess960 ? kto > kfrom ? -1 : 1
+                           : Side == KING_SIDE ? -1 : 1;
 
-    const __m512i fromVec = _mm512_set1_epi16(Move(from, SQUARE_ZERO).raw());
-    const __m512i toSquares =
-      _mm512_cvtepi8_epi16(_mm512_castsi512_si256(_mm512_maskz_compress_epi8(to_bb, AllSquares)));
-    const __m512i moves = _mm512_or_si512(fromVec, _mm512_slli_epi16(toSquares, Move::ToSqShift));
+    for (Square s = kto; s != kfrom; s += (Square)K)
+        if (pos.attackers_to(s) & enemies)
+            return mlist;
 
-    _mm512_storeu_si512(moveList, moves);
-    return moveList + popcount(to_bb);
-}
+    // Because we generate only legal castling moves we need to verify that
+    // when moving the castling rook we do not discover some hidden checker.
+    // For instance an enemy queen in SQ_A1 when castling rook is in SQ_B1.
+    if (Chess960 && (pos.attackers_to(kto, pos.pieces() ^ rfrom) & enemies))
+        return mlist;
 
-#else
+    (*mlist++).move = make<CASTLE>(kfrom, rfrom);
 
-template<Direction offset>
-inline Move* splat_pawn_moves(Move* moveList, Bitboard to_bb) {
-    while (to_bb)
+    if (Checks && !pos.move_gives_check((mlist - 1)->move, CheckInfo(pos)))
+        mlist--;
+
+    return mlist;
+  }
+
+
+  template<Square Delta>
+  inline Bitboard move_pawns(Bitboard p) {
+
+    return  Delta == DELTA_N  ?  p << 8
+          : Delta == DELTA_S  ?  p >> 8
+          : Delta == DELTA_NE ? (p & ~FileHBB) << 9
+          : Delta == DELTA_SE ? (p & ~FileHBB) >> 7
+          : Delta == DELTA_NW ? (p & ~FileABB) << 7
+          : Delta == DELTA_SW ? (p & ~FileABB) >> 9 : 0;
+  }
+
+
+  template<GenType Type, Square Delta>
+  inline MoveStack* generate_promotions(MoveStack* mlist, Bitboard pawnsOn7,
+                                        Bitboard target, const CheckInfo* ci) {
+
+    Bitboard b = move_pawns<Delta>(pawnsOn7) & target;
+
+    while (b)
     {
-        Square to   = pop_lsb(to_bb);
-        *moveList++ = Move(to - offset, to);
-    }
-    return moveList;
-}
+        Square to = pop_lsb(&b);
 
-inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
-    while (to_bb)
-        *moveList++ = Move(from, pop_lsb(to_bb));
-    return moveList;
-}
+        if (Type == CAPTURES || Type == EVASIONS || Type == NON_EVASIONS)
+            (*mlist++).move = make<PROMOTION>(to - Delta, to, QUEEN);
 
-#endif
+        if (Type == QUIETS || Type == EVASIONS || Type == NON_EVASIONS)
+        {
+            (*mlist++).move = make<PROMOTION>(to - Delta, to, ROOK);
+            (*mlist++).move = make<PROMOTION>(to - Delta, to, BISHOP);
+            (*mlist++).move = make<PROMOTION>(to - Delta, to, KNIGHT);
+        }
 
-template<GenType Type, Direction D, bool Enemy>
-Move* make_promotions(Move* moveList, [[maybe_unused]] Square to) {
-
-    constexpr bool          all  = Type == EVASIONS || Type == ALL;
-    [[maybe_unused]] Square from = to - D;
-
-    if constexpr (Type == CAPTURES || all)
-        *moveList++ = Move::make<PROMOTION>(from, to, QUEEN);
-
-    if constexpr ((Type == CAPTURES && Enemy) || (Type == QUIETS && !Enemy) || all)
-    {
-        *moveList++ = Move::make<PROMOTION>(from, to, ROOK);
-        *moveList++ = Move::make<PROMOTION>(from, to, BISHOP);
-        *moveList++ = Move::make<PROMOTION>(from, to, KNIGHT);
+        // Knight-promotion is the only one that can give a direct check not
+        // already included in the queen-promotion.
+        if (Type == QUIET_CHECKS && (StepAttacksBB[W_KNIGHT][to] & ci->ksq))
+            (*mlist++).move = make<PROMOTION>(to - Delta, to, KNIGHT);
+        else
+            (void)ci; // Silence a warning under MSVC
     }
 
-    return moveList;
-}
+    return mlist;
+  }
 
 
-template<Color Us, GenType Type>
-Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target) {
+  template<Color Us, GenType Type>
+  MoveStack* generate_pawn_moves(const Position& pos, MoveStack* mlist,
+                                 Bitboard target, const CheckInfo* ci) {
 
-    static_assert(Type != ALL, "Unsupported type in generate_pawn_moves()");
+    // Compute our parametrized parameters at compile time, named according to
+    // the point of view of white side.
+    const Color    Them     = (Us == WHITE ? BLACK    : WHITE);
+    const Bitboard TRank8BB = (Us == WHITE ? Rank8BB  : Rank1BB);
+    const Bitboard TRank7BB = (Us == WHITE ? Rank7BB  : Rank2BB);
+    const Bitboard TRank3BB = (Us == WHITE ? Rank3BB  : Rank6BB);
+    const Square   UP       = (Us == WHITE ? DELTA_N  : DELTA_S);
+    const Square   RIGHT    = (Us == WHITE ? DELTA_NE : DELTA_SW);
+    const Square   LEFT     = (Us == WHITE ? DELTA_NW : DELTA_SE);
 
-    constexpr Color     Them     = ~Us;
-    constexpr Bitboard  TRank7BB = (Us == WHITE ? Rank7BB : Rank2BB);
-    constexpr Bitboard  TRank3BB = (Us == WHITE ? Rank3BB : Rank6BB);
-    constexpr Direction Up       = pawn_push(Us);
-    constexpr Direction UpRight  = (Us == WHITE ? NORTH_EAST : SOUTH_WEST);
-    constexpr Direction UpLeft   = (Us == WHITE ? NORTH_WEST : SOUTH_EAST);
+    Bitboard b1, b2, dc1, dc2, emptySquares;
 
-    const Bitboard emptySquares = ~pos.pieces();
-    const Bitboard enemies      = Type == EVASIONS ? pos.checkers() : pos.pieces(Them);
-    const Bitboard pinned       = pos.blockers_for_king(Us);
-    const Square   ksq          = pos.square<KING>(Us);
+    Bitboard pawnsOn7    = pos.pieces(Us, PAWN) &  TRank7BB;
+    Bitboard pawnsNotOn7 = pos.pieces(Us, PAWN) & ~TRank7BB;
 
-    const Bitboard pawnsOn7        = pos.pieces(Us, PAWN) & TRank7BB;
-    const Bitboard pawnsNotOn7     = pos.pieces(Us, PAWN) & ~TRank7BB;
-    const Bitboard pushable        = ~pinned | file_bb(ksq);
-    const Bitboard canCaptureLeft  = ~pinned | Attacks::antidiag_mask_bb(ksq);
-    const Bitboard canCaptureRight = ~pinned | Attacks::diag_mask_bb(ksq);
+    Bitboard enemies = (Type == EVASIONS ? pos.pieces(Them) & target:
+                        Type == CAPTURES ? target : pos.pieces(Them));
 
     // Single and double pawn pushes, no promotions
-    if constexpr (Type != CAPTURES)
+    if (Type != CAPTURES)
     {
-        Bitboard b1 = shift(pawnsNotOn7 & pushable, Up) & emptySquares;
-        Bitboard b2 = shift(b1 & TRank3BB, Up) & emptySquares;
+        emptySquares = (Type == QUIETS || Type == QUIET_CHECKS ? target : ~pos.pieces());
 
-        if constexpr (Type == EVASIONS)  // Consider only blocking squares
+        b1 = move_pawns<UP>(pawnsNotOn7)   & emptySquares;
+        b2 = move_pawns<UP>(b1 & TRank3BB) & emptySquares;
+
+        if (Type == EVASIONS) // Consider only blocking squares
         {
             b1 &= target;
             b2 &= target;
         }
 
-        moveList = splat_pawn_moves<Up>(moveList, b1);
-        moveList = splat_pawn_moves<Up + Up>(moveList, b2);
+        if (Type == QUIET_CHECKS)
+        {
+            b1 &= pos.attacks_from<PAWN>(ci->ksq, Them);
+            b2 &= pos.attacks_from<PAWN>(ci->ksq, Them);
+
+            // Add pawn pushes which give discovered check. This is possible only
+            // if the pawn is not on the same file as the enemy king, because we
+            // don't generate captures. Note that a possible discovery check
+            // promotion has been already generated among captures.
+            if (pawnsNotOn7 & ci->dcCandidates)
+            {
+                dc1 = move_pawns<UP>(pawnsNotOn7 & ci->dcCandidates) & emptySquares & ~file_bb(ci->ksq);
+                dc2 = move_pawns<UP>(dc1 & TRank3BB) & emptySquares;
+
+                b1 |= dc1;
+                b2 |= dc2;
+            }
+        }
+
+        SERIALIZE_PAWNS(b1, UP);
+        SERIALIZE_PAWNS(b2, UP + UP);
     }
 
     // Promotions and underpromotions
-    if (pawnsOn7)
+    if (pawnsOn7 && (Type != EVASIONS || (target & TRank8BB)))
     {
-        Bitboard b1 = shift(pawnsOn7 & canCaptureRight, UpRight) & enemies;
-        Bitboard b2 = shift(pawnsOn7 & canCaptureLeft, UpLeft) & enemies;
-        Bitboard b3 = shift(pawnsOn7 & pushable, Up) & emptySquares;
+        if (Type == CAPTURES)
+            emptySquares = ~pos.pieces();
 
-        if constexpr (Type == EVASIONS)
-            b3 &= target;
+        if (Type == EVASIONS)
+            emptySquares &= target;
 
-        while (b1)
-            moveList = make_promotions<Type, UpRight, true>(moveList, pop_lsb(b1));
-
-        while (b2)
-            moveList = make_promotions<Type, UpLeft, true>(moveList, pop_lsb(b2));
-
-        while (b3)
-            moveList = make_promotions<Type, Up, false>(moveList, pop_lsb(b3));
+        mlist = generate_promotions<Type, RIGHT>(mlist, pawnsOn7, enemies, ci);
+        mlist = generate_promotions<Type, LEFT>(mlist, pawnsOn7, enemies, ci);
+        mlist = generate_promotions<Type, UP>(mlist, pawnsOn7, emptySquares, ci);
     }
 
-    // Standard and en passant captures
-    if constexpr (Type == CAPTURES || Type == EVASIONS)
+    // Standard and en-passant captures
+    if (Type == CAPTURES || Type == EVASIONS || Type == NON_EVASIONS)
     {
-        Bitboard b1 = shift(pawnsNotOn7 & canCaptureRight, UpRight) & enemies;
-        Bitboard b2 = shift(pawnsNotOn7 & canCaptureLeft, UpLeft) & enemies;
+        b1 = move_pawns<RIGHT>(pawnsNotOn7) & enemies;
+        b2 = move_pawns<LEFT >(pawnsNotOn7) & enemies;
 
-        moveList = splat_pawn_moves<UpRight>(moveList, b1);
-        moveList = splat_pawn_moves<UpLeft>(moveList, b2);
+        SERIALIZE_PAWNS(b1, RIGHT);
+        SERIALIZE_PAWNS(b2, LEFT);
 
-        const Square epSq = pos.ep_square();
-
-        if (epSq != SQ_NONE)
+        if (pos.ep_square() != SQ_NONE)
         {
-            assert(rank_of(epSq) == relative_rank(Us, RANK_6));
+            assert(rank_of(pos.ep_square()) == relative_rank(Us, RANK_6));
 
-            b1 = pawnsNotOn7
-               & ((canCaptureRight & shift(square_bb(epSq), -UpRight))
-                  | (canCaptureLeft & shift(square_bb(epSq), -UpLeft)));
+            // An en passant capture can be an evasion only if the checking piece
+            // is the double pushed pawn and so is in the target. Otherwise this
+            // is a discovery check and we are forced to do otherwise.
+            if (Type == EVASIONS && !(target & (pos.ep_square() - UP)))
+                return mlist;
+
+            b1 = pawnsNotOn7 & pos.attacks_from<PAWN>(pos.ep_square(), Them);
+
             assert(b1);
 
             while (b1)
-                *moveList++ = Move::make<EN_PASSANT>(pop_lsb(b1), epSq);
+                (*mlist++).move = make<ENPASSANT>(pop_lsb(&b1), pos.ep_square());
         }
     }
 
-    return moveList;
-}
+    return mlist;
+  }
 
 
-template<PieceType Pt>
-Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color us) {
+  template<PieceType Pt, bool Checks> FORCE_INLINE
+  MoveStack* generate_moves(const Position& pos, MoveStack* mlist, Color us,
+                            Bitboard target, const CheckInfo* ci) {
 
-    static_assert(Pt != KING && Pt != PAWN, "Unsupported piece type in generate_moves()");
+    assert(Pt != KING && Pt != PAWN);
 
-    const Square   ksq    = pos.square<KING>(us);
-    const Bitboard pinned = pos.blockers_for_king(us);
+    const Square* pl = pos.piece_list(us, Pt);
 
-    Bitboard bb = pos.pieces(us, Pt) & ~pinned;
-    while (bb)
+    for (Square from = *pl; from != SQ_NONE; from = *++pl)
     {
-        Square   from = pop_lsb(bb);
-        Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
-
-        moveList = splat_moves(moveList, from, b);
-    }
-
-    if constexpr (Pt != KNIGHT)  // pinned knights cannot move
-    {
-        bb = pos.pieces(us, Pt) & pinned;
-        while (bb)
+        if (Checks)
         {
-            Square   from = pop_lsb(bb);
-            Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
-            b &= Attacks::line_bb(ksq, from);
-
-            moveList = splat_moves(moveList, from, b);
-        }
-    }
-
-    return moveList;
-}
-
-}  // namespace
-
-
-// <CAPTURES>     Generates all legal captures plus queen promotions
-// <QUIETS>       Generates all legal non-captures and underpromotions
-// <EVASIONS>     Generates all legal check evasions
-//
-// Returns a pointer to the end of the move list.
-template<GenType Type>
-Move* generate(const Position& pos, Move* moveList) {
-
-    static_assert(Type != ALL, "Unsupported type in generate()");
-    assert((Type == EVASIONS) == bool(pos.checkers()));
-
-    const Color  us  = pos.side_to_move();
-    const Square ksq = pos.square<KING>(us);
-    Bitboard     target;
-
-    // Skip generating non-king moves when in double check
-    if (Type != EVASIONS || !more_than_one(pos.checkers()))
-    {
-        target = Type == EVASIONS ? Attacks::between_bb(ksq, lsb(pos.checkers()))
-               : Type == CAPTURES ? pos.pieces(~us)
-                                  : ~pos.pieces();  // QUIETS
-
-        moveList = us == WHITE ? generate_pawn_moves<WHITE, Type>(pos, moveList, target)
-                               : generate_pawn_moves<BLACK, Type>(pos, moveList, target);
-        moveList = generate_moves<KNIGHT>(pos, moveList, target, us);
-        moveList = generate_moves<BISHOP>(pos, moveList, target, us);
-        moveList = generate_moves<ROOK>(pos, moveList, target, us);
-        moveList = generate_moves<QUEEN>(pos, moveList, target, us);
-    }
-
-    if constexpr (Type == EVASIONS)
-        target = ~pos.pieces(us);
-
-    Bitboard b = Attacks::attacks_bb(KING, ksq) & target;
-    if (b)
-        moveList = splat_moves(moveList, ksq, b & ~pos.threats_by(ALL_PIECES));
-
-    if (Type == QUIETS && pos.can_castle(us & ANY_CASTLING))
-    {
-        for (CastlingRights cr : {us & KING_SIDE, us & QUEEN_SIDE})
-        {
-            if (!pos.can_castle(cr) || pos.castling_impeded(cr))
+            if (    (Pt == BISHOP || Pt == ROOK || Pt == QUEEN)
+                && !(PseudoAttacks[Pt][from] & target & ci->checkSq[Pt]))
                 continue;
 
-            Square rookSquare = pos.castling_rook_square(cr);
-            Square to         = relative_square(us, rookSquare > ksq ? SQ_G1 : SQ_C1);
+            if (ci->dcCandidates && (ci->dcCandidates & from))
+                continue;
+        }
 
-            if (!(Attacks::between_bb(ksq, to) & pos.threats_by(ALL_PIECES))
-                && !(pos.blockers_for_king(us) & rookSquare))
-                *moveList++ = Move::make<CASTLING>(ksq, rookSquare);
+        Bitboard b = pos.attacks_from<Pt>(from) & target;
+
+        if (Checks)
+            b &= ci->checkSq[Pt];
+
+        SERIALIZE(b);
+    }
+
+    return mlist;
+  }
+
+
+  FORCE_INLINE MoveStack* generate_king_moves(const Position& pos, MoveStack* mlist,
+                                              Color us, Bitboard target) {
+    Square from = pos.king_square(us);
+    Bitboard b = pos.attacks_from<KING>(from) & target;
+    SERIALIZE(b);
+    return mlist;
+  }
+
+
+  template<GenType Type> FORCE_INLINE
+  MoveStack* generate_all_moves(const Position& pos, MoveStack* mlist, Color us,
+                                Bitboard target, const CheckInfo* ci = NULL) {
+
+    mlist = (us == WHITE ? generate_pawn_moves<WHITE, Type>(pos, mlist, target, ci)
+                         : generate_pawn_moves<BLACK, Type>(pos, mlist, target, ci));
+
+    mlist = generate_moves<KNIGHT, Type == QUIET_CHECKS>(pos, mlist, us, target, ci);
+    mlist = generate_moves<BISHOP, Type == QUIET_CHECKS>(pos, mlist, us, target, ci);
+    mlist = generate_moves<ROOK,   Type == QUIET_CHECKS>(pos, mlist, us, target, ci);
+    mlist = generate_moves<QUEEN,  Type == QUIET_CHECKS>(pos, mlist, us, target, ci);
+
+    if (Type != QUIET_CHECKS && Type != EVASIONS)
+        mlist = generate_king_moves(pos, mlist, us, target);
+
+    if (Type != CAPTURES && Type != EVASIONS && pos.can_castle(us))
+    {
+        if (pos.is_chess960())
+        {
+            mlist = generate_castle<KING_SIDE,  Type == QUIET_CHECKS, true>(pos, mlist, us);
+            mlist = generate_castle<QUEEN_SIDE, Type == QUIET_CHECKS, true>(pos, mlist, us);
+        }
+        else
+        {
+            mlist = generate_castle<KING_SIDE,  Type == QUIET_CHECKS, false>(pos, mlist, us);
+            mlist = generate_castle<QUEEN_SIDE, Type == QUIET_CHECKS, false>(pos, mlist, us);
         }
     }
 
-    return moveList;
+    return mlist;
+  }
+
+
+} // namespace
+
+
+/// generate<CAPTURES> generates all pseudo-legal captures and queen
+/// promotions. Returns a pointer to the end of the move list.
+///
+/// generate<QUIETS> generates all pseudo-legal non-captures and
+/// underpromotions. Returns a pointer to the end of the move list.
+///
+/// generate<NON_EVASIONS> generates all pseudo-legal captures and
+/// non-captures. Returns a pointer to the end of the move list.
+
+template<GenType Type>
+MoveStack* generate(const Position& pos, MoveStack* mlist) {
+
+  assert(Type == CAPTURES || Type == QUIETS || Type == NON_EVASIONS);
+  assert(!pos.in_check());
+
+  Color us = pos.side_to_move();
+  Bitboard target;
+
+  if (Type == CAPTURES)
+      target = pos.pieces(~us);
+
+  else if (Type == QUIETS)
+      target = ~pos.pieces();
+
+  else if (Type == NON_EVASIONS)
+      target = ~pos.pieces(us);
+
+  return generate_all_moves<Type>(pos, mlist, us, target);
 }
 
 // Explicit template instantiations
-template Move* generate<CAPTURES>(const Position&, Move*);
-template Move* generate<QUIETS>(const Position&, Move*);
-template Move* generate<EVASIONS>(const Position&, Move*);
+template MoveStack* generate<CAPTURES>(const Position&, MoveStack*);
+template MoveStack* generate<QUIETS>(const Position&, MoveStack*);
+template MoveStack* generate<NON_EVASIONS>(const Position&, MoveStack*);
 
-// generate<ALL> generates all the legal moves in the given position
 
+/// generate<QUIET_CHECKS> generates all pseudo-legal non-captures and knight
+/// underpromotions that give check. Returns a pointer to the end of the move list.
 template<>
-Move* generate<ALL>(const Position& pos, Move* moveList) {
-    return pos.checkers() ? generate<EVASIONS>(pos, moveList)
-                          : generate<QUIETS>(pos, generate<CAPTURES>(pos, moveList));
+MoveStack* generate<QUIET_CHECKS>(const Position& pos, MoveStack* mlist) {
+
+  assert(!pos.in_check());
+
+  Color us = pos.side_to_move();
+  CheckInfo ci(pos);
+  Bitboard dc = ci.dcCandidates;
+
+  while (dc)
+  {
+     Square from = pop_lsb(&dc);
+     PieceType pt = type_of(pos.piece_on(from));
+
+     if (pt == PAWN)
+         continue; // Will be generated togheter with direct checks
+
+     Bitboard b = pos.attacks_from(Piece(pt), from) & ~pos.pieces();
+
+     if (pt == KING)
+         b &= ~PseudoAttacks[QUEEN][ci.ksq];
+
+     SERIALIZE(b);
+  }
+
+  return generate_all_moves<QUIET_CHECKS>(pos, mlist, us, ~pos.pieces(), &ci);
 }
 
-}  // namespace Stockfish
+
+/// generate<EVASIONS> generates all pseudo-legal check evasions when the side
+/// to move is in check. Returns a pointer to the end of the move list.
+template<>
+MoveStack* generate<EVASIONS>(const Position& pos, MoveStack* mlist) {
+
+  assert(pos.in_check());
+
+  Square from, checksq;
+  int checkersCnt = 0;
+  Color us = pos.side_to_move();
+  Square ksq = pos.king_square(us);
+  Bitboard sliderAttacks = 0;
+  Bitboard b = pos.checkers();
+
+  assert(pos.checkers());
+
+  // Find squares attacked by slider checkers, we will remove them from the king
+  // evasions so to skip known illegal moves avoiding useless legality check later.
+  do
+  {
+      checkersCnt++;
+      checksq = pop_lsb(&b);
+
+      assert(color_of(pos.piece_on(checksq)) == ~us);
+
+      switch (type_of(pos.piece_on(checksq)))
+      {
+      case BISHOP: sliderAttacks |= PseudoAttacks[BISHOP][checksq]; break;
+      case ROOK:   sliderAttacks |= PseudoAttacks[ROOK][checksq];   break;
+      case QUEEN:
+          // If queen and king are far or not on a diagonal line we can safely
+          // remove all the squares attacked in the other direction becuase are
+          // not reachable by the king anyway.
+          if (between_bb(ksq, checksq) || !(PseudoAttacks[BISHOP][checksq] & ksq))
+              sliderAttacks |= PseudoAttacks[QUEEN][checksq];
+
+          // Otherwise we need to use real rook attacks to check if king is safe
+          // to move in the other direction. For example: king in B2, queen in A1
+          // a knight in B1, and we can safely move to C1.
+          else
+              sliderAttacks |= PseudoAttacks[BISHOP][checksq] | pos.attacks_from<ROOK>(checksq);
+
+      default:
+          break;
+      }
+  } while (b);
+
+  // Generate evasions for king, capture and non capture moves
+  b = pos.attacks_from<KING>(ksq) & ~pos.pieces(us) & ~sliderAttacks;
+  from = ksq;
+  SERIALIZE(b);
+
+  if (checkersCnt > 1)
+      return mlist; // Double check, only a king move can save the day
+
+  // Generate blocking evasions or captures of the checking piece
+  Bitboard target = between_bb(checksq, ksq) | pos.checkers();
+
+  return generate_all_moves<EVASIONS>(pos, mlist, us, target);
+}
+
+
+/// generate<LEGAL> generates all the legal moves in the given position
+
+template<>
+MoveStack* generate<LEGAL>(const Position& pos, MoveStack* mlist) {
+
+  MoveStack *end, *cur = mlist;
+  Bitboard pinned = pos.pinned_pieces();
+  Square ksq = pos.king_square(pos.side_to_move());
+
+  end = pos.in_check() ? generate<EVASIONS>(pos, mlist)
+                       : generate<NON_EVASIONS>(pos, mlist);
+  while (cur != end)
+      if (   (pinned || from_sq(cur->move) == ksq || type_of(cur->move) == ENPASSANT)
+          && !pos.pl_move_is_legal(cur->move, pinned))
+          cur->move = (--end)->move;
+      else
+          cur++;
+
+  return end;
+}

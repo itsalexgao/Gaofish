@@ -1,6 +1,7 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2008 Tord Romstad (Glaurung author)
+  Copyright (C) 2008-2012 Marco Costalba, Joona Kiiski, Tord Romstad
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -16,60 +17,23 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#ifndef TIMEMAN_H_INCLUDED
+#if !defined(TIMEMAN_H_INCLUDED)
 #define TIMEMAN_H_INCLUDED
 
+/// The TimeManager class computes the optimal time to think depending on the
+/// maximum available time, the move game number and other parameters.
 
-#include <limits>
+class TimeManager {
+public:
+  void init(const Search::LimitsType& limits, int currentPly, Color us);
+  void pv_instability(int curChanges, int prevChanges);
+  int available_time() const { return optimumSearchTime + unstablePVExtraTime; }
+  int maximum_time() const { return maximumSearchTime; }
 
-#include "misc.h"
-#include "position.h"
-
-namespace Stockfish {
-
-class OptionsMap;
-enum Color : u8;
-
-namespace Search {
-struct LimitsType;
-}
-
-// The TimeManagement class computes the optimal time to think depending on
-// the maximum available time, the game move number, and other parameters.
-class TimeManagement {
-   public:
-    void init(Search::LimitsType& limits,
-              Color               us,
-              int                 ply,
-              const Position&     pos,
-              const OptionsMap&   options,
-              double&             originalTimeAdjust);
-
-    TimePoint optimum() const;
-    TimePoint maximum() const;
-    template<typename FUNC>
-    TimePoint elapsed(FUNC nodes) const {
-        return useNodesTime ? TimePoint(nodes()) : elapsed_time();
-    }
-    TimePoint elapsed_time() const { return now() - startTime; }
-
-    void clear();
-    void advance_nodes_time(i64 nodes);
-
-   private:
-    static constexpr TimePoint NoBound = std::numeric_limits<TimePoint>::max() / 2;
-
-    TimePoint startTime;
-    TimePoint optimumTime = NoBound;
-    TimePoint maximumTime = NoBound;
-
-    // Related to 'nodes as time' mode:
-    bool useNodesTime      = false;
-    i64  availableNodes    = -1;
-    int  previousMovesToGo = 0;
-    i64  cyclicBudget      = 0;
+private:
+  int optimumSearchTime;
+  int maximumSearchTime;
+  int unstablePVExtraTime;
 };
 
-}  // namespace Stockfish
-
-#endif  // #ifndef TIMEMAN_H_INCLUDED
+#endif // !defined(TIMEMAN_H_INCLUDED)

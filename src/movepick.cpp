@@ -1,11 +1,13 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2008 Tord Romstad (Glaurung author)
+  Copyright (C) 2008-2012 Marco Costalba, Joona Kiiski, Tord Romstad
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
   the Free Software Foundation, either version 3 of the License, or
   (at your option) any later version.
+
 
   Stockfish is distributed in the hope that it will be useful,
   but WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -16,623 +18,347 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#include "movepick.h"
-
-#include <algorithm>  // IWYU pragma: keep
-#include <array>
+#include <algorithm>
 #include <cassert>
-#include <cstring>  // IWYU pragma: keep
-#include <limits>
-#include <utility>
 
-#if defined(USE_AVX2)
-    #include <immintrin.h>
-#endif
-
-#include "bitboard.h"
-#include "misc.h"
-#include "position.h"
-
-namespace Stockfish {
-
-enum Stages : i8 {
-    TT,
-    INIT_FIRST_STAGE,
-
-    GOOD_CAPTURE,
-    GOOD_QUIET,
-    BAD_MOVES,
-
-    QSEARCH,
-
-    EVASION,
-
-    PROBCUT,
-};
+#include "movegen.h"
+#include "movepick.h"
+#include "thread.h"
 
 namespace {
 
-// Fold the move-ordering weights into the lookup tables at compile time.
-template<int Scale>
-constexpr auto ScaledPieceValue = [] {
-    std::array<int, PIECE_NB> values{};
-    for (int i = 0; i < PIECE_NB; ++i)
-        values[i] = Scale * PieceValue[i];
-    return values;
-}();
+  enum Sequencer {
+    MAIN_SEARCH, CAPTURES_S1, KILLERS_S1, QUIETS_1_S1, QUIETS_2_S1, BAD_CAPTURES_S1,
+    EVASION,     EVASIONS_S2,
+    QSEARCH_0,   CAPTURES_S3, QUIET_CHECKS_S3,
+    QSEARCH_1,   CAPTURES_S4,
+    PROBCUT,     CAPTURES_S5,
+    RECAPTURE,   CAPTURES_S6,
+    STOP
+  };
 
-#ifdef USE_AVX512
-// Sorts up to 16 moves.
-struct MoveSorter {
-    static constexpr int MAX_ELEMENTS = 16;
+  // Unary predicate used by std::partition to split positive scores from remaining
+  // ones so to sort separately the two sets, and with the second sort delayed.
+  inline bool has_positive_score(const MoveStack& ms) { return ms.score > 0; }
 
-    // Set the uninitialized move values to INT_MIN, so that they sort less than any other move
-    __m512i sortedValues = _mm512_set1_epi32(std::numeric_limits<int>::min());
-    __m512i sortedMoves  = _mm512_setzero_si512();
-
-    void insert(const ExtMove& m) {
-        const __m512i move  = _mm512_set1_epi32(m.raw());
-        const __m512i value = _mm512_set1_epi32(m.value);
-
-        assert(m.value > std::numeric_limits<int>::min());
-        const u16 below = _mm512_cmplt_epi32_mask(sortedValues, value);
-
-        // min picks the new score at the insertion point and the previous lane's score after it.
-        const __m512i predecessors = _mm512_alignr_epi32(sortedValues, value, 15);
-        sortedValues = _mm512_mask_min_epi32(sortedValues, below, value, predecessors);
-        sortedMoves  = _mm512_mask_expand_epi32(move, _kadd_mask16(below, -1), sortedMoves);
-    }
-
-    void write_sorted(ExtMove* moves, isize count) const {
-        static_assert(sizeof(ExtMove) == 8);
-        assert(count <= MAX_ELEMENTS);
-
-        // Because values and moves are stored separately, we need to reassemble the ExtMoves
-        auto write = [&](int offset, const __m512i indices) {
-            const isize storeCount = count - offset;
-
-            if (storeCount > 0)
-            {
-                const __m512i extMoves =
-                  _mm512_permutex2var_epi32(sortedMoves, indices, sortedValues);
-                _mm512_mask_storeu_epi64(moves + offset, (1 << storeCount) - 1, extMoves);
-            }
-        };
-
-        write(0, _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23));
-        write(8, _mm512_setr_epi32(8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31));
-    }
-};
-
-    #ifdef USE_AVX512ICL
-
-//           Original scored ExtMove array
-//                         |
-//               Load and deinterleave
-//                         |
-//          +--------------+--------------+
-//          |                             |
-//   Original moves                Original scores
-//          |                             |
-//          |                   Compare against limit
-//          |                             |
-//          |                 +-----------+-----------+
-//          |                 |                       |
-//          |           Selection mask           Encode keys
-//          |                 |                 64 * score - i
-//          |                 |                       |
-//          |           Expand indices          Compress keys
-//          |                 |                       |
-//          |           Six parallel            Bitonic sort
-//          |           compositions             and merges
-//          |                 |                       |
-//          |           Suffix indices          Prefix indices
-//          |                 |                       |
-//          |                 +-----------+-----------+
-//          |                             |
-//          |                    Final permutation
-//          |                             |
-//          +----------------+------------+
-//                           |
-//               Permute moves and scores
-//                           |
-//                  Reinterleave records
-//                           |
-//                 Original array updated
-
-template<int Length, int Step = Length / 2>
-sf_always_inline __m512i merge_quiet_keys(__m512i x) {
-    constexpr auto Shuffle = Step == 1 || Step == 4 ? _MM_PERM_CDAB : _MM_PERM_BADC;
-    constexpr u16  Maxima  = [] {
-        u16 mask = 0;
-        for (int i = 0; i < 16; ++i)
-            if (bool(i & Length) == bool(i & Step))
-                mask |= 1 << i;
-        return mask;
-    }();
-
-    const __m512i y =
-      Step < 4 ? _mm512_shuffle_epi32(x, Shuffle) : _mm512_shuffle_i32x4(x, x, Shuffle);
-    const __m512i result = _mm512_mask_max_epi32(_mm512_min_epi32(x, y), Maxima, x, y);
-
-    if constexpr (Step > 1)
-        return merge_quiet_keys<Length, Step / 2>(result);
-    else
-        return result;
+  // Picks and moves to the front the best move in the range [begin, end),
+  // it is faster than sorting all the moves in advance when moves are few, as
+  // normally are the possible captures.
+  inline MoveStack* pick_best(MoveStack* begin, MoveStack* end)
+  {
+      std::swap(*begin, *std::max_element(begin, end));
+      return begin;
+  }
 }
 
-void route_quiets(ExtMove* dst, int n, int limit) {
-    static_assert(sizeof(ExtMove) == 8);
-    // Warning: ensure ExtMove[0:15] is data and ExtMove[32:63] is value
 
-    assert(1 < n && n <= 64);
+/// Constructors of the MovePicker class. As arguments we pass information
+/// to help it to return the presumably good moves first, to decide which
+/// moves to return (in the quiescence search, for instance, we only want to
+/// search captures, promotions and some checks) and about how important good
+/// move ordering is at the current node.
 
-    __m512i         scores[4]{}, moves[4]{};
-    alignas(64) int keys[64 + 16];
-    u64             selected = 0;
-    int             count    = 0;
+MovePicker::MovePicker(const Position& p, Move ttm, Depth d, const History& h,
+                       Search::Stack* s, Value beta) : pos(p), H(h), depth(d) {
 
-    const __m512i lanes = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(AllSquares));
-    const __m512i odd   = _mm512_slli_epi32(lanes, 1);
-    const __m512i even  = _mm512_add_epi32(odd, _mm512_set1_epi32(1));
+  assert(d > DEPTH_ZERO);
 
-    for (int i = 0; i < n; i += 16)
-    {
-        const __m512i index = _mm512_add_epi32(lanes, _mm512_set1_epi32(i));
-        const u16     valid = _mm512_cmplt_epi32_mask(index, _mm512_set1_epi32(n));
-        const __m512i lo    = _mm512_maskz_loadu_epi64(u8(valid), dst + i);
-        const __m512i hi =
-          _mm512_maskz_loadu_epi64(u8(_kshiftri_mask16(valid, 8)), dst + std::min(i + 8, n));
-        moves[i / 16]      = _mm512_permutex2var_epi32(lo, odd, hi);
-        const __m512i v    = _mm512_permutex2var_epi32(lo, even, hi);
-        const u16     keep = _mm512_mask_cmpge_epi32_mask(valid, v, _mm512_set1_epi32(limit));
-        scores[i / 16]     = v;
-        selected |= u64(keep) << i;
+  captureThreshold = 0;
+  cur = end = moves;
+  endBadCaptures = moves + MAX_MOVES - 1;
+  ss = s;
 
-        // The maximum possible quiet move score is 624000 thus every key fits
-        // in the 32-bit range (64 * 624000 + 63 ~= 40M).
-        const __m512i key = _mm512_sub_epi32(_mm512_slli_epi32(v, 6), index);
-        _mm512_storeu_si512(keys + count, _mm512_maskz_compress_epi32(keep, key));
-        count += popcount(keep);
-    }
-    _mm512_storeu_si512(keys + count, _mm512_set1_epi32(std::numeric_limits<int>::min()));
+  if (p.in_check())
+      phase = EVASION;
 
-    // Suffix: Compute destinations of the moves that have a score below limit
-    __m512i source = _mm512_mask_expand_epi8(AllSquares, selected, AllSquares);
-    UNROLLED_FOR (int i = 0; i < 6; ++i)
-        source = _mm512_permutexvar_epi8(source, source);
+  else
+  {
+      phase = MAIN_SEARCH;
 
-    const __m512i unused    = _mm512_set1_epi32(std::numeric_limits<int>::min());
-    const __m512i reverse   = _mm512_sub_epi32(_mm512_set1_epi32(15), lanes);
-    __m512i       sorted[4] = {unused, unused, unused, unused};
+      killers[0].move = ss->killers[0];
+      killers[1].move = ss->killers[1];
 
-    // Prefix: Sort the keys with a bitonic network
-    for (int i = 0; i < count; i += 16)
-    {
-        __m512i first =             //
-          merge_quiet_keys<16>(     //
-            merge_quiet_keys<8>(    //
-              merge_quiet_keys<4>(  //
-                merge_quiet_keys<2>(_mm512_load_si512(keys + i)))));
+      // Consider sligtly negative captures as good if at low depth and far from beta
+      if (ss && ss->eval < beta - PawnValueMg && d < 3 * ONE_PLY)
+          captureThreshold = -PawnValueMg;
 
-        for (int j = i / 16; j > 0; --j)
-        {
-            const __m512i last = _mm512_permutexvar_epi32(reverse, first);
-            const __m512i prev = sorted[j - 1];
-            sorted[j]          = merge_quiet_keys<16>(_mm512_min_epi32(prev, last));
-            first              = merge_quiet_keys<16>(_mm512_max_epi32(prev, last));
-        }
-        sorted[0] = first;
-    }
+      // Consider negative captures as good if still enough to reach beta
+      else if (ss && ss->eval > beta)
+          captureThreshold = beta - ss->eval;
+  }
 
-    // Combine the prefix and suffix
-    for (int i = 0; i < n; i += 16)
-    {
-        const __m512i suffix = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(source));
-        source               = _mm512_shuffle_i32x4(source, source, _MM_SHUFFLE(0, 3, 2, 1));
-        const __m512i prefix = sorted[i / 16];
-        const __m512i slots = _mm512_mask_sub_epi32(suffix, _mm512_cmpgt_epi32_mask(prefix, unused),
-                                                    _mm512_setzero_si512(), prefix);
-
-        const auto gather = [&](const __m512i* table) {
-            __m512i result = _mm512_permutex2var_epi32(table[0], slots, table[1]);
-            if (n > 32)
-            {
-                const __m512i high = _mm512_permutex2var_epi32(table[2], slots, table[3]);
-                result             = _mm512_mask_mov_epi32(
-                  result, _mm512_test_epi32_mask(slots, _mm512_set1_epi32(32)), high);
-            }
-            return result;
-        };
-
-        MoveSorter{gather(scores), gather(moves)}.write_sorted(dst + i, std::min(16, n - i));
-    }
+  ttMove = (ttm && pos.is_pseudo_legal(ttm) ? ttm : MOVE_NONE);
+  end += (ttMove != MOVE_NONE);
 }
 
-    #endif  // USE_AVX512ICL
+MovePicker::MovePicker(const Position& p, Move ttm, Depth d, const History& h,
+                       Square sq) : pos(p), H(h), cur(moves), end(moves) {
 
-#elif defined(__GNUC__) && (defined(USE_SSE2) || defined(USE_NEON))
-struct MoveSorter {
-    static constexpr int MAX_ELEMENTS = 32;
+  assert(d <= DEPTH_ZERO);
 
-    #ifdef USE_AVX2
-    typedef int Vec __attribute__((vector_size(32)));
-    #else
-    typedef int Vec __attribute__((vector_size(16)));
-    #endif
-    static constexpr int LANES = sizeof(Vec) / sizeof(int);
+  if (p.in_check())
+      phase = EVASION;
 
-    int     values[MAX_ELEMENTS];
-    ExtMove moves[MAX_ELEMENTS];
+  else if (d > DEPTH_QS_NO_CHECKS)
+      phase = QSEARCH_0;
 
-    MoveSorter() {
-        for (int& v : values)
-            v = std::numeric_limits<int>::min();
-    }
+  else if (d > DEPTH_QS_RECAPTURES)
+  {
+      phase = QSEARCH_1;
 
-    template<int N>
-    void write_ranked(ExtMove* dst, int n) const {
-        constexpr int CHUNKS = N / LANES;
-        Vec           vals[CHUNKS], index[CHUNKS];
+      // Skip TT move if is not a capture or a promotion, this avoids qsearch
+      // tree explosion due to a possible perpetual check or similar rare cases
+      // when TT table is full.
+      if (ttm && !pos.is_capture_or_promotion(ttm))
+          ttm = MOVE_NONE;
+  }
+  else
+  {
+      phase = RECAPTURE;
+      recaptureSquare = sq;
+      ttm = MOVE_NONE;
+  }
 
-        for (int k = 0; k < CHUNKS; ++k)
-        {
-            std::memcpy(&vals[k], values + k * LANES, sizeof(Vec));
-            for (int l = 0; l < LANES; ++l)
-                index[k][l] = k * LANES + l;
-        }
-
-        for (int i = 0; i < n; ++i)
-        {
-            const int v    = values[i];
-            int       rank = 0;
-
-            assert(v > std::numeric_limits<int>::min());
-    #ifdef USE_AVX2
-            // Count one sign bit per comparison, including earlier moves tied with v.
-            for (int k = 0; k < CHUNKS; ++k)
-            {
-                const Vec above = Vec(vals[k] > v + Vec(index[k] < i));
-                rank += popcount(_mm256_movemask_ps(reinterpret_cast<__m256>(above)));
-            }
-    #else
-            Vec above = {};
-            for (int k = 0; k < CHUNKS; ++k)
-                above -= Vec(vals[k] > v + Vec(index[k] < i));
-
-            for (int l = 0; l < LANES; ++l)
-                rank += above[l];
-    #endif
-
-            dst[rank] = moves[i];
-        }
-    }
-
-    void write_sorted(ExtMove* dst, isize count) {
-        assert(count <= MAX_ELEMENTS);
-
-        if (count < MAX_ELEMENTS)
-            values[count] = std::numeric_limits<int>::min();
-
-        if (count <= 8)
-            write_ranked<8>(dst, int(count));
-        else if (count <= 16)
-            write_ranked<16>(dst, int(count));
-        else
-            write_ranked<32>(dst, int(count));
-    }
-};
-#endif
-
-
-// Sort moves in descending order up to and including a given limit.
-// The order of moves smaller than the limit is left unspecified.
-void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
-
-    if (end - begin <= 1)
-        return;
-
-    // With two moves only the second can displace the first. Keep ties stable.
-    if (end - begin == 2)
-    {
-        if (begin[1].value >= limit && begin[0] < begin[1])
-            std::swap(begin[0], begin[1]);
-        return;
-    }
-
-#ifdef USE_AVX512ICL
-    if (limit != std::numeric_limits<int>::min() && end - begin <= 64)
-    {
-        route_quiets(begin, int(end - begin), limit);
-        return;
-    }
-#endif
-
-    ExtMove *sortedEnd = begin, *p = begin;
-
-#ifdef USE_AVX512
-    MoveSorter sorter;
-    for (; p < end; ++p)
-        if (p->value >= limit)
-        {
-            if (sortedEnd - begin >= MoveSorter::MAX_ELEMENTS)  // sorter full
-                break;
-
-            sorter.insert(*p);
-            *p = *sortedEnd++;
-        }
-    sorter.write_sorted(begin, sortedEnd - begin);
-    // Use scalar implementation for any remaining elements
-#elif defined(__GNUC__) && (defined(USE_SSE2) || defined(USE_NEON))
-    MoveSorter sorter;
-    isize      count = 0;
-    // Captures and evasions all qualify, so there is no partition to maintain.
-    if (limit == std::numeric_limits<int>::min())
-    {
-        count = std::min<isize>(end - begin, MoveSorter::MAX_ELEMENTS);
-        for (isize i = 0; i < count; ++i)
-        {
-            sorter.values[i] = begin[i].value;
-            sorter.moves[i]  = begin[i];
-        }
-        p = begin + count;
-    }
-    else
-        for (; p < end && count < MoveSorter::MAX_ELEMENTS; ++p)
-        {
-            const bool keep = p->value >= limit;
-
-            sorter.values[count] = p->value;
-            sorter.moves[count]  = *p;
-
-            *p = p[(begin + count - p) & -isize(keep)];
-            count += keep;
-        }
-    sorter.write_sorted(begin, count);
-    sortedEnd = begin + count;
-#endif
-
-    for (; p < end; ++p)
-        if (p->value >= limit)
-        {
-            ExtMove tmp = *p, *q;
-            *p          = *sortedEnd;
-            for (q = sortedEnd++; q != begin && *(q - 1) < tmp; --q)
-                *q = *(q - 1);
-            *q = tmp;
-        }
+  ttMove = (ttm && pos.is_pseudo_legal(ttm) ? ttm : MOVE_NONE);
+  end += (ttMove != MOVE_NONE);
 }
 
-}  // namespace
+MovePicker::MovePicker(const Position& p, Move ttm, const History& h, PieceType pt)
+                       : pos(p), H(h), cur(moves), end(moves) {
 
+  assert(!pos.in_check());
 
-// Constructors of the MovePicker class. As arguments, we pass information
-// to decide which class of moves to emit, to help sorting the (presumably)
-// good moves first, and how important move ordering is at the current node.
+  phase = PROBCUT;
 
-// MovePicker constructor for the main search and for the quiescence search
-MovePicker::MovePicker(const Position&              p,
-                       Move                         ttm,
-                       Depth                        d,
-                       const ButterflyHistory*      mh,
-                       const LowPlyHistory*         lph,
-                       const CapturePieceToHistory* cph,
-                       const PieceToHistory**       ch,
-                       const SharedHistories*       sh,
-                       int                          pl) :
-    pos(p),
-    mainHistory(mh),
-    lowPlyHistory(lph),
-    captureHistory(cph),
-    continuationHistory(ch),
-    sharedHistory(sh),
-    ttMove(ttm),
-    depth(d),
-    ply(pl) {
+  // In ProbCut we generate only captures better than parent's captured piece
+  captureThreshold = PieceValue[Mg][pt];
+  ttMove = (ttm && pos.is_pseudo_legal(ttm) ? ttm : MOVE_NONE);
 
-    first_stage = pos.checkers() ? EVASION : depth > 0 ? GOOD_CAPTURE : QSEARCH;
+  if (ttMove && (!pos.is_capture(ttMove) ||  pos.see(ttMove) <= captureThreshold))
+      ttMove = MOVE_NONE;
 
-    stage = ttm && pos.legal(ttm) ? TT : INIT_FIRST_STAGE;
+  end += (ttMove != MOVE_NONE);
 }
 
-// MovePicker constructor for ProbCut: we generate captures with Static Exchange
-// Evaluation (SEE) greater than or equal to the given threshold.
-MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceToHistory* cph) :
-    pos(p),
-    captureHistory(cph),
-    ttMove(ttm),
-    threshold(th) {
 
-    assert(!pos.checkers());
+/// MovePicker::score_captures(), MovePicker::score_noncaptures() and
+/// MovePicker::score_evasions() assign a numerical move ordering score
+/// to each move in a move list.  The moves with highest scores will be
+/// picked first by next_move().
 
-    first_stage = PROBCUT;
-    stage       = ttm && pos.capture_stage(ttm) && pos.legal(ttm) ? TT : INIT_FIRST_STAGE;
+void MovePicker::score_captures() {
+  // Winning and equal captures in the main search are ordered by MVV/LVA.
+  // Suprisingly, this appears to perform slightly better than SEE based
+  // move ordering. The reason is probably that in a position with a winning
+  // capture, capturing a more valuable (but sufficiently defended) piece
+  // first usually doesn't hurt. The opponent will have to recapture, and
+  // the hanging piece will still be hanging (except in the unusual cases
+  // where it is possible to recapture with the hanging piece). Exchanging
+  // big pieces before capturing a hanging piece probably helps to reduce
+  // the subtree size.
+  // In main search we want to push captures with negative SEE values to
+  // badCaptures[] array, but instead of doing it now we delay till when
+  // the move has been picked up in pick_move_from_list(), this way we save
+  // some SEE calls in case we get a cutoff (idea from Pablo Vazquez).
+  Move m;
+
+  for (MoveStack* it = moves; it != end; ++it)
+  {
+      m = it->move;
+      it->score =  PieceValue[Mg][pos.piece_on(to_sq(m))]
+                 - type_of(pos.piece_moved(m));
+
+      if (type_of(m) == PROMOTION)
+          it->score += PieceValue[Mg][promotion_type(m)];
+  }
 }
 
-// Assigns a numerical value to each move in a list, used for sorting.
-// Captures are ordered by Most Valuable Victim (MVV), preferring captures
-// with a good history. Quiet moves are ordered using the history tables.
-template<GenType Type>
-ExtMove* MovePicker::generate_and_score() {
+void MovePicker::score_noncaptures() {
 
-    static_assert(Type == CAPTURES || Type == QUIETS || Type == EVASIONS, "Wrong type");
+  Move m;
 
-    const Color us = pos.side_to_move();
-
-    [[maybe_unused]] Bitboard threatByLesser[KING + 1];
-    if constexpr (Type == QUIETS)
-    {
-        threatByLesser[PAWN]   = 0;
-        threatByLesser[KNIGHT] = threatByLesser[BISHOP] = pos.threats_by(PAWN);
-        threatByLesser[ROOK] =
-          pos.threats_by(KNIGHT) | pos.threats_by(BISHOP) | threatByLesser[KNIGHT];
-        threatByLesser[QUEEN] = pos.threats_by(ROOK) | threatByLesser[ROOK];
-        threatByLesser[KING]  = 0;
-    }
-
-    const MoveList<Type> ml(pos);  // move generation
-
-    const Bitboard threats = ml.size() ? pos.threats_by(ALL_PIECES) : 0;
-    const auto* pawnHist = Type == QUIETS ? &sharedHistory->pawn_entry(pos) : nullptr;
-    const auto* ch0      = Type != CAPTURES ? continuationHistory[0] : nullptr;
-    const auto* ch1      = Type == QUIETS ? continuationHistory[1] : nullptr;
-    const auto* ch2      = Type == QUIETS ? continuationHistory[2] : nullptr;
-    const auto* ch3      = Type == QUIETS ? continuationHistory[3] : nullptr;
-    const auto* ch5      = Type == QUIETS ? continuationHistory[5] : nullptr;
-    const auto* lph =
-      Type == QUIETS && ply < LOW_PLY_HISTORY_SIZE ? &(*lowPlyHistory)[ply] : nullptr;
-
-    ExtMove* it = cur;
-    for (const Move move : ml)
-    {
-        ExtMove& m = *it++;
-        m          = move;
-
-        const Square    from          = m.from_sq();
-        const Square    to            = m.to_sq();
-        const Piece     pc            = pos.moved_piece(m);
-        const PieceType pt            = type_of(pc);
-        const Piece     capturedPiece = pos.piece_on(to);
-
-        if constexpr (Type == CAPTURES)
-            m.value = capture_entry(*captureHistory, pos, move, threats)
-                    + ScaledPieceValue<7>[capturedPiece];
-
-        else if constexpr (Type == QUIETS)
-        {
-            // Use a local accumulator to eliminate redundant stores to m.value
-
-            // histories
-            int value = 2 * butterfly_entry(*mainHistory, us, m, threats);
-            value += 2 * (*pawnHist)[pc][to];
-            value += (*ch0)[pc][to];
-            value += (*ch1)[pc][to];
-            value += (*ch2)[pc][to];
-            value += (*ch3)[pc][to];
-            value += (*ch5)[pc][to];
-
-            // penalty for moving to a square threatened by a lesser piece
-            // or bonus for escaping an attack by a lesser piece.
-            const int delta = bool(threatByLesser[pt] & from) - bool(threatByLesser[pt] & to);
-            value += ScaledPieceValue<20>[pt] * delta;
-
-            if (lph)
-                value += 8 * (*lph)[m.raw()] / (1 + ply);
-
-            // bonus for checks
-            if ((pos.check_squares(pt) & to) && pos.see_ge(m, -75))
-                value += 16384;
-
-            m.value = value;
-        }
-
-        else  // Type == EVASIONS
-        {
-            if (pos.capture_stage(m))
-                m.value = PieceValue[capturedPiece] + (1 << 28);
-            else
-                m.value = butterfly_entry(*mainHistory, us, m, threats) + (*ch0)[pc][to];
-        }
-    }
-    return it;
+  for (MoveStack* it = moves; it != end; ++it)
+  {
+      m = it->move;
+      it->score = H.value(pos.piece_moved(m), to_sq(m));
+  }
 }
 
-// Returns the next move satisfying a predicate function.
-// This never returns the TT move, as it was emitted before.
-template<typename Pred>
-Move MovePicker::select(Pred filter) {
+void MovePicker::score_evasions() {
+  // Try good captures ordered by MVV/LVA, then non-captures if destination square
+  // is not under attack, ordered by history value, then bad-captures and quiet
+  // moves with a negative SEE. This last group is ordered by the SEE score.
+  Move m;
+  int seeScore;
 
-    for (; cur < endCur; ++cur)
-        if (*cur != ttMove && filter())
-            return *cur++;
+  if (end < moves + 2)
+      return;
 
-    return Move::none();
+  for (MoveStack* it = moves; it != end; ++it)
+  {
+      m = it->move;
+      if ((seeScore = pos.see_sign(m)) < 0)
+          it->score = seeScore - History::MaxValue; // Be sure we are at the bottom
+      else if (pos.is_capture(m))
+          it->score =  PieceValue[Mg][pos.piece_on(to_sq(m))]
+                     - type_of(pos.piece_moved(m)) + History::MaxValue;
+      else
+          it->score = H.value(pos.piece_moved(m), to_sq(m));
+  }
 }
 
-// This is the most important method of the MovePicker class. We emit one
-// new legal move on every call until there are no more moves left,
-// picking the move with the highest score from a list of generated moves.
-Move MovePicker::next_move() {
 
-    constexpr int goodQuietThreshold = -14000;
-dispatch:
-    switch (stage)
-    {
+/// MovePicker::generate_next() generates, scores and sorts the next bunch of moves,
+/// when there are no more moves to try for the current phase.
 
-    case TT :
-        stage = INIT_FIRST_STAGE;
-        return ttMove;
+void MovePicker::generate_next() {
 
-    case INIT_FIRST_STAGE :
-        cur = endBadMoves = moves;
+  cur = moves;
 
-        if (first_stage == EVASION)
-            endCur = generate_and_score<EVASIONS>();
-        else
-            endCur = generate_and_score<CAPTURES>();
+  switch (++phase) {
 
-        partial_insertion_sort(cur, endCur, std::numeric_limits<int>::min());
+  case CAPTURES_S1: case CAPTURES_S3: case CAPTURES_S4: case CAPTURES_S5: case CAPTURES_S6:
+      end = generate<CAPTURES>(pos, moves);
+      score_captures();
+      return;
 
-        stage = first_stage;
-        goto dispatch;
+  case KILLERS_S1:
+      cur = killers;
+      end = cur + 2;
+      return;
 
-    case GOOD_CAPTURE :
-        if (Move move = select([&]() {
-                if (pos.see_ge(*cur, -cur->value / 18))
-                    return true;
-                *endBadMoves++ = *cur;
-                return false;
-            }))
-            return move;
+  case QUIETS_1_S1:
+      endQuiets = end = generate<QUIETS>(pos, moves);
+      score_noncaptures();
+      end = std::partition(cur, end, has_positive_score);
+      sort<MoveStack>(cur, end);
+      return;
 
-        endBadCaptures = endBadMoves;
+  case QUIETS_2_S1:
+      cur = end;
+      end = endQuiets;
+      if (depth >= 3 * ONE_PLY)
+          sort<MoveStack>(cur, end);
+      return;
 
-        if (!skipQuiets)
-        {
-            // initialize quiet moves
-            cur    = endBadMoves;
-            endCur = generate_and_score<QUIETS>();
+  case BAD_CAPTURES_S1:
+      // Just pick them in reverse order to get MVV/LVA ordering
+      cur = moves + MAX_MOVES - 1;
+      end = endBadCaptures;
+      return;
 
-            partial_insertion_sort(cur, endCur, -3560 * depth);
+  case EVASIONS_S2:
+      end = generate<EVASIONS>(pos, moves);
+      score_evasions();
+      return;
 
-            stage = GOOD_QUIET;
-            [[fallthrough]];
+  case QUIET_CHECKS_S3:
+      end = generate<QUIET_CHECKS>(pos, moves);
+      return;
 
-        case GOOD_QUIET :
-            if (Move move = select([&]() {
-                    if (cur->value > goodQuietThreshold)
-                        return true;
-                    *endBadMoves++ = *cur;
-                    return false;
-                }))
-                return move;
-        }
+  case EVASION: case QSEARCH_0: case QSEARCH_1: case PROBCUT: case RECAPTURE:
+      phase = STOP;
+  case STOP:
+      end = cur + 1; // Avoid another next_phase() call
+      return;
 
-        // Prepare the pointers to loop over the bad captures
-        cur    = moves;
-        endCur = endBadMoves;
-
-        stage = BAD_MOVES;
-        [[fallthrough]];
-
-    case BAD_MOVES :
-    case QSEARCH :
-    case EVASION :
-        return select([]() { return true; });
-
-    case PROBCUT :
-        return select([&]() { return pos.see_ge(*cur, threshold); });
-
-    default :
-        assert(false);
-        sf_unreachable();
-    }
+  default:
+      assert(false);
+  }
 }
 
-void MovePicker::skip_quiet_moves() {
-    skipQuiets = true;
-    if (stage == BAD_MOVES || stage == GOOD_QUIET)
-        endCur = endBadMoves = endBadCaptures;  // discards current-stage and bad quiet moves
+
+/// MovePicker::next_move() is the most important method of the MovePicker class.
+/// It returns a new pseudo legal move every time it is called, until there
+/// are no more moves left. It picks the move with the biggest score from a list
+/// of generated moves taking care not to return the tt move if has already been
+/// searched previously.
+template<>
+Move MovePicker::next_move<false>() {
+
+  Move move;
+
+  while (true)
+  {
+      while (cur == end)
+          generate_next();
+
+      switch (phase) {
+
+      case MAIN_SEARCH: case EVASION: case QSEARCH_0: case QSEARCH_1: case PROBCUT:
+          cur++;
+          return ttMove;
+
+      case CAPTURES_S1:
+          move = pick_best(cur++, end)->move;
+          if (move != ttMove)
+          {
+              assert(captureThreshold <= 0); // Otherwise we cannot use see_sign()
+
+              if (pos.see_sign(move) >= captureThreshold)
+                  return move;
+
+              // Losing capture, move it to the tail of the array
+              (endBadCaptures--)->move = move;
+          }
+          break;
+
+      case KILLERS_S1:
+          move = (cur++)->move;
+          if (    move != MOVE_NONE
+              &&  pos.is_pseudo_legal(move)
+              &&  move != ttMove
+              && !pos.is_capture(move))
+              return move;
+          break;
+
+      case QUIETS_1_S1: case QUIETS_2_S1:
+          move = (cur++)->move;
+          if (   move != ttMove
+              && move != killers[0].move
+              && move != killers[1].move)
+              return move;
+          break;
+
+      case BAD_CAPTURES_S1:
+          return (cur--)->move;
+
+      case EVASIONS_S2: case CAPTURES_S3: case CAPTURES_S4:
+          move = pick_best(cur++, end)->move;
+          if (move != ttMove)
+              return move;
+          break;
+
+      case CAPTURES_S5:
+           move = pick_best(cur++, end)->move;
+           if (move != ttMove && pos.see(move) > captureThreshold)
+               return move;
+           break;
+
+      case CAPTURES_S6:
+          move = pick_best(cur++, end)->move;
+          if (to_sq(move) == recaptureSquare)
+              return move;
+          break;
+
+      case QUIET_CHECKS_S3:
+          move = (cur++)->move;
+          if (move != ttMove)
+              return move;
+          break;
+
+      case STOP:
+          return MOVE_NONE;
+
+      default:
+          assert(false);
+      }
+  }
 }
 
-}  // namespace Stockfish
+
+/// Version of next_move() to use at split point nodes where the move is grabbed
+/// from the split point's shared MovePicker object. This function is not thread
+/// safe so should be lock protected by the caller.
+template<>
+Move MovePicker::next_move<true>() { return ss->sp->mp->next_move<false>(); }
