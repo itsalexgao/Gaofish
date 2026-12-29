@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cassert>
 #include <filesystem>
+#include <deque>
 #include <iosfwd>
 #include <memory>
 #include <ostream>
@@ -58,11 +59,12 @@ constexpr NumaAutoPolicy DefaultNumaPolicy = BundledL3Policy{32};
 Engine::Engine(std::optional<std::filesystem::path> path) :
     binaryDirectory(path ? CommandLine::get_binary_directory(*path) : std::filesystem::path{}),
     numaContext(NumaConfig::from_system(DefaultNumaPolicy)),
+    states(new std::deque<StateInfo>(1)),
     threads(),
-    networkFile{std::nullopt},
+    networkFile{std::nullopt, ""},
     network(numaContext, get_default_network()) {
 
-    pos.set(StartFEN, false);
+    pos.set(StartFEN, false, &states->back());
 
     options.add(  //
       "Debug Log File", Option("", [](const Option& o) {
@@ -79,16 +81,14 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
       }));
 
     options.add(  //
-      "Threads", Option(1, 1, MaxThreads, [this](const Option& o) {
-          if (dirty || threads.num_threads() != usize(o))
-              resize_threads();
+      "Threads", Option(1, 1, MaxThreads, [this](const Option&) {
+          resize_threads();
           return thread_allocation_information_as_string();
       }));
 
     options.add(  //
       "Hash", Option(16, 1, MaxHashMB, [this](const Option& o) {
-          if (dirty || tt.size() != usize(o))
-              set_tt_size(o);
+          set_tt_size(o);
           return std::nullopt;
       }));
 
@@ -138,8 +138,9 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
           return std::nullopt;
       }));
 
+    threads.clear();
+    threads.ensure_network_replicated();
     resize_threads();
-    dirty = false;
 }
 
 std::variant<u64, PositionSetError>
@@ -150,27 +151,21 @@ Engine::perft(const std::string& fen, Depth depth, bool isChess960) {
 }
 
 void Engine::go(Search::LimitsType& limits) {
-    dirty = true;
     assert(limits.perft == 0);
     verify_network();
 
-    threads.start_thinking(options, pos, limits);
+    threads.start_thinking(options, pos, states, limits);
 }
 void Engine::stop() { threads.stop = true; }
 
 void Engine::search_clear() {
     wait_for_search_finished();
 
+    tt.clear(threads);
+    threads.clear();
+
     // TODO: does not work with multiple instances
     Tablebases::init(options["SyzygyPath"]);  // Free mapped files
-
-    if (!dirty)
-        return;
-
-    tt.clear(threads);  // initializes TT
-    threads.clear();    // initializes histories
-
-    dirty = false;
 }
 
 void Engine::set_on_update_no_moves(std::function<void(const Engine::InfoShort&)>&& f) {
@@ -195,11 +190,13 @@ void Engine::set_on_verify_network(std::function<void(std::string_view)>&& f) {
     onVerifyNetwork = std::move(f);
 }
 
-void Engine::wait_for_search_finished() const { threads.main_thread()->wait_for_search_finished(); }
+void Engine::wait_for_search_finished() { threads.main_thread()->wait_for_search_finished(); }
 
 std::optional<PositionSetError> Engine::set_position(const std::string&              fen,
                                                      const std::vector<std::string>& moves) {
-    auto err = pos.set(fen, options["UCI_Chess960"]);
+    // Drop the old state and create a new one
+    states   = StateListPtr(new std::deque<StateInfo>(1));
+    auto err = pos.set(fen, options["UCI_Chess960"], &states->back());
     if (err.has_value())
         return err;
 
@@ -210,7 +207,8 @@ std::optional<PositionSetError> Engine::set_position(const std::string&         
         if (m == Move::none())
             return PositionSetError("Illegal move: " + move);
 
-        pos.do_move(m);
+        states->emplace_back();
+        pos.do_move(m, states->back());
     }
 
     return std::nullopt;
@@ -220,12 +218,18 @@ std::optional<PositionSetError> Engine::set_position(const std::string&         
 
 bool Engine::set_numa_config_from_option(const std::string& o) {
     if (o == "auto" || o == "system")
+    {
         numaContext.set_numa_config(NumaConfig::from_system(DefaultNumaPolicy));
+    }
     else if (o == "hardware")
+    {
         // Don't respect affinity set in the system.
         numaContext.set_numa_config(NumaConfig::from_system(DefaultNumaPolicy, false));
+    }
     else if (o == "none")
+    {
         numaContext.set_numa_config(NumaConfig{});
+    }
     else
     {
         auto parsed = NumaConfig::from_string(o);
@@ -247,13 +251,15 @@ void Engine::resize_threads() {
 
     // Reallocate the hash with the new threadpool size
     set_tt_size(options["Hash"]);
-    dirty = false;  // threads.set clears histories, set_tt_size clears tt
     threads.ensure_network_replicated();
 }
 
 void Engine::set_tt_size(usize mb) {
     wait_for_search_finished();
     tt.resize(mb, threads);
+
+    // Adjust cluster buffers
+    Distributed::ttSendRecvBuff_resize(threads.num_threads());
 }
 
 void Engine::set_ponderhit(bool b) { threads.main_manager()->ponder = b; }
@@ -270,24 +276,34 @@ void Engine::verify_network() const {
         const auto [status, error] = statuses[i];
         std::string message        = "Network replica " + std::to_string(i + 1) + ": ";
         if (status == SystemWideSharedConstantAllocationStatus::NoAllocation)
+        {
             message += "No allocation.";
+        }
         else if (status == SystemWideSharedConstantAllocationStatus::LocalMemory)
+        {
             message += "Local memory.";
+        }
         else if (status == SystemWideSharedConstantAllocationStatus::SharedMemory)
+        {
             message += "Shared memory.";
+        }
         else
+        {
             message += "Unknown status.";
+        }
 
         if (error.has_value())
+        {
             message += " " + *error;
+        }
 
         onVerifyNetwork(message);
     }
 }
 
-LargePagePtr<Eval::NNUE::Network> Engine::get_default_network() {
+std::unique_ptr<Eval::NNUE::Network> Engine::get_default_network() {
 
-    auto network_ = make_unique_large_page<NN::Network>();
+    auto network_ = std::make_unique<NN::Network>();
 
     network_->load(binaryDirectory, std::filesystem::path{}, networkFile);
 
@@ -302,18 +318,20 @@ void Engine::load_network(const std::filesystem::path& file) {
 }
 
 void Engine::save_network(const std::optional<std::filesystem::path>& file) {
-    NN::Network::export_embedded(file);
+    network.modify_and_replicate(
+      [&file, this](NN::Network& network_) { network_.save(networkFile, file); });
 }
 
 // utility functions
 
 void Engine::trace_eval() const {
-    std::unique_ptr<Position> p = std::make_unique<Position>();
-    p->set(pos.fen(), options["UCI_Chess960"]);
+    StateListPtr trace_states(new std::deque<StateInfo>(1));
+    Position     p;
+    p.set(pos.fen(), options["UCI_Chess960"], &trace_states->back());
 
     verify_network();
 
-    sync_cout << "\n" << Eval::trace(*p, *network) << sync_endl;
+    sync_cout << "\n" << Eval::trace(p, *network) << sync_endl;
 }
 
 const OptionsMap& Engine::get_options() const { return options; }

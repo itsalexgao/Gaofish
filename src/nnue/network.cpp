@@ -18,18 +18,19 @@
 
 #include "network.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <optional>
-#include <string>
+#include <type_traits>
 #include <vector>
 #include <filesystem>
 
 #define INCBIN_SILENCE_BITCODE_WARNING
 #include "../incbin/incbin.h"
 
-#include "../bitboard.h"
+#include "../cluster.h"
 #include "../evaluate.h"
 #include "../misc.h"
 #include "../position.h"
@@ -78,27 +79,15 @@ bool read_parameters(std::istream& stream, T& reference) {
     return reference.read_parameters(stream);
 }
 
-}  // namespace Detail
+// Write evaluation function parameters
+template<typename T>
+bool write_parameters(std::ostream& stream, const T& reference) {
 
-void Network::export_embedded([[maybe_unused]] const std::optional<fs::path>& filename) {
-#if defined(UNIVERSAL_BINARY) || (!defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF))
-    if (gEmbeddedNNUESize)
-    {
-        const auto    actualFilename = filename.value_or(EvalFile::defaultName);
-        std::ofstream stream(actualFilename, std::ios::binary);
-        stream.write(reinterpret_cast<const char*>(gEmbeddedNNUEData),
-                     std::streamsize(gEmbeddedNNUESize));
-        stream.close();
-
-        sync_cout << (stream ? "Network saved successfully to " + actualFilename.string()
-                             : "Failed to export a net")
-                  << sync_endl;
-        return;
-    }
-#endif
-
-    sync_cout << "No embedded network to export" << sync_endl;
+    write_little_endian<u32>(stream, T::get_hash_value());
+    return reference.write_parameters(stream);
 }
+
+}  // namespace Detail
 
 void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFile& evalFile) {
 #if defined(DEFAULT_NNUE_DIRECTORY)
@@ -115,33 +104,44 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
         load_internal(evalFile);
 
     for (const auto& directory : dirs)
+    {
         if (evalFile.current != evalfilePath)
             load_external(directory, evalfilePath, evalFile);
+    }
 }
 
-int Network::layer_stack(const Position& pos) const {
-    const Color    stm    = pos.side_to_move();
-    const unsigned band   = (unsigned(pos.count<ALL_PIECES>()) - 1) / 4;
-    const int      queens = 2 * bool(pos.pieces(stm, QUEEN)) + bool(pos.pieces(~stm, QUEEN));
+bool Network::save(const EvalFile& evalFile, const std::optional<fs::path>& filename) const {
+    if (!evalFile.current.has_value())
+    {
+        sync_cout << "Failed to export a net. No network file is currently loaded. "
+                     "Please load a network file first."
+                  << sync_endl;
+        return false;
+    }
 
-    // Pawn layout: 0 if pawns stand on both board halves, 1 if on one half only, 2 if there are no pawns
-    constexpr Bitboard QueenSide = FileABB | FileBBB | FileCBB | FileDBB;
-    const Bitboard     pawns     = pos.pieces(PAWN);
-    const int          layout    = !(pawns & QueenSide) + !(pawns & ~QueenSide);
+    if (!filename.has_value() && evalFile.current != evalFile.defaultName)
+    {
+        sync_cout << "Failed to export a net. A non-embedded net can only be "
+                     "saved if the filename is specified"
+                  << sync_endl;
+        return false;
+    }
 
-    // Drop one officer per side. Any remaining bit means that side has at least two.
-    const auto extraOfficers = [&](Color c) {
-        const Bitboard officers = pos.pieces(c) & ~pos.pieces(PAWN, KING);
-        return officers & (officers - 1);
-    };
-    const bool many = extraOfficers(WHITE) | extraOfficers(BLACK);
+    fs::path      actualFilename = filename.value_or(evalFile.defaultName);
+    std::ofstream stream(actualFilename, std::ios_base::binary);
 
-    return layerStackIndex[((band * 4 + queens) * 3 + layout) * 2 + many];
+    bool saved = save(stream, evalFile.netDescription);
+
+    sync_cout << (saved ? "Network saved successfully to " + actualFilename.string()
+                        : "Failed to export a net")
+              << sync_endl;
+
+    return saved;
 }
 
-Value Network::evaluate(const Position&    pos,
-                        AccumulatorStack&  accumulatorStack,
-                        AccumulatorCaches& cache) const {
+NetworkOutput Network::evaluate(const Position&    pos,
+                                AccumulatorStack&  accumulatorStack,
+                                AccumulatorCaches& cache) const {
 
     constexpr u64 alignment = CacheLineSize;
 
@@ -151,11 +151,11 @@ Value Network::evaluate(const Position&    pos,
 
     NNZInfo<L1> nnzInfo;
 
-    const int bucket = layer_stack(pos);
-
-    featureTransformer.transform(pos, accumulatorStack, cache, transformedFeatures, nnzInfo);
+    const int  bucket     = (pos.count<ALL_PIECES>() - 1) / 4;
+    const auto psqt       = featureTransformer.transform(pos, accumulatorStack, cache,
+                                                         transformedFeatures, bucket, nnzInfo);
     const auto positional = network[bucket].propagate(transformedFeatures, nnzInfo);
-    return static_cast<Value>(positional);
+    return {static_cast<Value>(psqt / OutputScale), static_cast<Value>(positional / OutputScale)};
 }
 
 
@@ -191,13 +191,14 @@ void Network::verify(const std::function<void(std::string_view)>& f,
 
     if (f)
     {
-        usize size = sizeof(featureTransformer) + sizeof(NetworkArchitecture) * storedLayerStacks;
-        f("NNUE evaluation using " + evalfilePath.string() + " ("
-          + std::to_string(size / (1024 * 1024)) + "MiB, ("
-          + std::to_string(featureTransformer.InputDimensions) + ", "
-          + std::to_string(network[0].TransformedFeatureDimensions) + ", "
-          + std::to_string(network[0].FC_0_OUTPUTS) + ", " + std::to_string(network[0].FC_1_OUTPUTS)
-          + ", 1))");
+        usize size = sizeof(featureTransformer) + sizeof(NetworkArchitecture) * LayerStacks;
+        if (Distributed::is_root())
+            f("NNUE evaluation using " + evalfilePath.string() + " ("
+              + std::to_string(size / (1024 * 1024)) + "MiB, ("
+              + std::to_string(featureTransformer.InputDimensions) + ", "
+              + std::to_string(network[0].TransformedFeatureDimensions) + ", "
+              + std::to_string(network[0].FC_0_OUTPUTS) + ", "
+              + std::to_string(network[0].FC_1_OUTPUTS) + ", 1))");
     }
 }
 
@@ -212,19 +213,17 @@ NnueEvalTrace Network::trace_evaluate(const Position&    pos,
 
     ASSERT_ALIGNED(transformedFeatures, alignment);
 
-    const int bucket = layer_stack(pos);
-
     NnueEvalTrace t{};
-    t.correctBucket = bucket;
-    t.layerStacks   = storedLayerStacks;
-
-    NNZInfo<L1> nnzInfo;
-    featureTransformer.transform(pos, accumulatorStack, cache, transformedFeatures, nnzInfo);
-
-    for (IndexType b = 0; b < storedLayerStacks; ++b)
+    t.correctBucket = (pos.count<ALL_PIECES>() - 1) / 4;
+    for (IndexType bucket = 0; bucket < LayerStacks; ++bucket)
     {
-        const auto positional = network[b].propagate(transformedFeatures, nnzInfo);
-        t.positional[b]       = static_cast<Value>(positional);
+        NNZInfo<L1> nnzInfo;
+        const auto  materialist = featureTransformer.transform(pos, accumulatorStack, cache,
+                                                               transformedFeatures, bucket, nnzInfo);
+        const auto  positional  = network[bucket].propagate(transformedFeatures, nnzInfo);
+
+        t.psqt[bucket]       = static_cast<Value>(materialist / OutputScale);
+        t.positional[bucket] = static_cast<Value>(positional / OutputScale);
     }
 
     return t;
@@ -233,9 +232,13 @@ NnueEvalTrace Network::trace_evaluate(const Position&    pos,
 
 void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, EvalFile& evalFile) {
     std::ifstream stream(dir / evalfilePath, std::ios::binary);
+    auto          description = load(stream);
 
-    if (load(stream))
-        evalFile.current = evalfilePath;
+    if (description.has_value())
+    {
+        evalFile.current        = evalfilePath;
+        evalFile.netDescription = description.value();
+    }
 }
 
 
@@ -258,19 +261,29 @@ void Network::load_internal(EvalFile& evalFile) {
                         usize(gEmbeddedNNUESize));
 
     std::istream stream(&buffer);
+    auto         description = load(stream);
 
-    if (load(stream))
-        evalFile.current = evalFile.defaultName;
+    if (description.has_value())
+    {
+        evalFile.current        = evalFile.defaultName;
+        evalFile.netDescription = description.value();
+    }
 }
 
 
 void Network::initialize() { initialized = true; }
 
 
-bool Network::load(std::istream& stream) {
-    initialize();
+bool Network::save(std::ostream& stream, const std::string& netDescription) const {
+    return write_parameters(stream, netDescription);
+}
 
-    return read_parameters(stream);
+
+std::optional<std::string> Network::load(std::istream& stream) {
+    initialize();
+    std::string description;
+
+    return read_parameters(stream, description) ? std::make_optional(description) : std::nullopt;
 }
 
 
@@ -280,16 +293,13 @@ usize Network::get_content_hash() const {
 
     usize h = 0;
     hash_combine(h, featureTransformer);
-    for (const u16 f : layerStackFallback)
-        hash_combine(h, f);
-    for (usize i = 0; i < storedLayerStacks; ++i)
-        hash_combine(h, network[i]);
+    for (auto&& layerstack : network)
+        hash_combine(h, layerstack);
     return h;
 }
 
-// Read network header. It also holds a text description of the net, which the
-// engine does not use, so the description is skipped.
-bool Network::read_header(std::istream& stream, u32* hashValue) const {
+// Read network header
+bool Network::read_header(std::istream& stream, u32* hashValue, std::string* desc) const {
     u32 version, size;
 
     version    = read_little_endian<u32>(stream);
@@ -298,46 +308,62 @@ bool Network::read_header(std::istream& stream, u32* hashValue) const {
     if (!stream || version != Version)
         return false;
 
-    // Skip the net description
-    stream.ignore(size);
-    return stream.good();
+    constexpr u32 Chunk = 4096;
+    char          buf[Chunk];
+
+    desc->clear();
+    for (u32 remaining = size; remaining > 0;)
+    {
+        const u32 want = std::min(remaining, Chunk);
+        stream.read(buf, want);
+        const u32 got = u32(stream.gcount());
+        desc->append(buf, got);
+        if (got != want)
+            return false;
+        remaining -= want;
+    }
+    return !stream.fail();
 }
 
 
-bool Network::read_parameters(std::istream& stream) {
+// Write network header
+bool Network::write_header(std::ostream& stream, u32 hashValue, const std::string& desc) const {
+    write_little_endian<u32>(stream, Version);
+    write_little_endian<u32>(stream, hashValue);
+    write_little_endian<u32>(stream, u32(desc.size()));
+    stream.write(&desc[0], desc.size());
+    return !stream.fail();
+}
+
+
+bool Network::read_parameters(std::istream& stream, std::string& netDescription) {
     u32 hashValue;
-    if (!read_header(stream, &hashValue))
+    if (!read_header(stream, &hashValue, &netDescription))
         return false;
     if (hashValue != Network::hash)
         return false;
-    if (read_little_endian<u32>(stream) != LayerStackTableHash
-        || read_little_endian<u32>(stream) != RawLayerStacks)
-        return false;
-    storedLayerStacks = read_little_endian<u32>(stream);
-    if (storedLayerStacks == 0 || storedLayerStacks > LayerStacks)
-        return false;
-    for (u16& f : layerStackFallback)
-        if ((f = read_little_endian<u16>(stream)) >= RawLayerStacks)
-            return false;
-    IndexType stored = 0;
-    for (IndexType s = 0; s < RawLayerStacks; ++s)
-        if (layerStackFallback[s] == s)
-            layerStackIndex[s] = u16(stored++);
-    if (stored != storedLayerStacks)
-        return false;
-    for (IndexType s = 0; s < RawLayerStacks; ++s)
-    {
-        const u16 f = layerStackFallback[s];
-        if (layerStackFallback[f] != f)
-            return false;
-        layerStackIndex[s] = layerStackIndex[f];
-    }
     if (!Detail::read_parameters(stream, featureTransformer))
         return false;
-    for (usize i = 0; i < storedLayerStacks; ++i)
+    for (usize i = 0; i < LayerStacks; ++i)
+    {
         if (!Detail::read_parameters(stream, network[i]))
             return false;
+    }
     return stream && stream.peek() == std::ios::traits_type::eof();
+}
+
+
+bool Network::write_parameters(std::ostream& stream, const std::string& netDescription) const {
+    if (!write_header(stream, Network::hash, netDescription))
+        return false;
+    if (!Detail::write_parameters(stream, featureTransformer))
+        return false;
+    for (usize i = 0; i < LayerStacks; ++i)
+    {
+        if (!Detail::write_parameters(stream, network[i]))
+            return false;
+    }
+    return bool(stream);
 }
 
 }  // namespace Stockfish::Eval::NNUE

@@ -1,40 +1,3 @@
-# Gaofish
-
-Gaofish is Alex Gao's fork of [Stockfish](https://github.com/official-stockfish/Stockfish), the
-strongest open-source chess engine. This branch (`master`) is the current best version, called
-bundle2-tuned (from `try/bundle2-tuned`):
-
-- Stockfish master from 2026-12-20 (10aa82cd)
-- 18 search and time patches from Stockfish's Fishtest that had passed testing but weren't in
-  Stockfish yet, plus the newer net nn-010925df405f
-- 32 search constants retuned with SPSA (30,000 game pairs at 5+0.05)
-
-Tested head to head against unmodified Stockfish 10aa82cd on gaovyx-server (SSE4.1 build), UHO
-openings with colors swapped, SPRT with normalized-Elo bounds [0, 5]. All three tests passed:
-
-| Time control | Threads | Games | Elo ± 95% |
-|---|---:|---:|---|
-| 10+0.1 | 1 | 1,322 | +31.1 ± 9.9 |
-| 60+0.6 | 1 | 2,528 | +15.0 ± 6.6 |
-| 10+0.1 | 8 | 2,316 | +16.2 ± 6.8 |
-
-What that means honestly: Gaofish is a bit stronger than the Stockfish it started from, on this
-one machine. Most of the gain comes from other Stockfish contributors' patches that will likely
-land in Stockfish itself soon, so the lead will shrink as Stockfish moves on. It hasn't been tested
-on AVX2/AVX-512 builds yet.
-
-Every attempt, pass or fail, is logged in [RESULTS.md](RESULTS.md). Nothing is called "stronger"
-unless an SPRT test with error bars says so.
-
-- Build it the same way as Stockfish: `cd src && make -j profile-build` (the net downloads itself).
-- The engine name is set in one place: `engineName` in `src/misc.cpp`.
-- Test tools are in [lab/](lab/) (fastchess, UHO_Lichess_4852_v1 book, SPRT in normalized Elo).
-- All credit for the engine goes to the Stockfish developers (see [AUTHORS](AUTHORS)) and the
-  Fishtest contributors whose patches are listed in RESULTS.md. Gaofish is licensed under the
-  GNU GPL v3, same as Stockfish (see [Copying.txt](Copying.txt)).
-
----
-
 <div align="center">
 
   [![Stockfish][stockfish128-logo]][website-link]
@@ -95,6 +58,35 @@ This distribution of Stockfish consists of the following files:
 
   * a file with the .nnue extension, storing the neural network for the NNUE
     evaluation. Binary distributions will have this file embedded.
+
+## Stockfish on distributed memory systems
+
+The cluster branch allows for running Stockfish on a cluster of servers (nodes)
+that are connected with a high-speed and low-latency network, using the message
+passing interface (MPI). In this case, one MPI process should be run per node,
+and UCI options can be used to set the number of threads/hash per node as usual.
+Typically, the engine will be invoked as
+```
+mpirun -np N /path/to/stockfish
+```
+where ```N``` stands for the number of MPI processes used (alternatives to ```mpirun```,
+include ```mpiexec```, ```srun```). Use 1 mpi rank per node, and employ threading
+according to the cores per node. To build the cluster
+branch, it is sufficient to specify ```COMPCXX=mpicxx``` (or e.g. CC depending on the name
+of the compiler providing MPI support) on the make command line, and do a clean build:
+```
+make -j clean build COMPCXX=mpicxx mpi=yes
+```
+Make sure that the MPI installation is configured to support ```MPI_THREAD_MULTIPLE```,
+this might require adding system specific compiler options to the Makefile. Stockfish employs
+non-blocking (asynchronous) communication, and benefits from an MPI
+implementation that efficiently supports this. Some MPI implentations might benefit
+from leaving 1 core/thread free for these asynchronous communications, and might require
+setting additional environment variables. ```mpirun``` should forward stdin/stdout
+to ```rank 0``` only (e.g. ```srun --input=0 --output=0```). Ensure `mpirun`'s affinity
+setting is compatible with the threading options passed to Stockfish, or disable CPU
+binding entirely (e.g., `--bind-to none` in OpenMPI). Refer to your MPI documentation
+for more info.
 
 ## Contributing
 

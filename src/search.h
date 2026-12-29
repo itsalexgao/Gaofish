@@ -26,11 +26,13 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 #include <cstring>
 
+#include "cluster.h"
 #include "history.h"
 #include "misc.h"
 #include "nnue/nnue_accumulator.h"
@@ -114,25 +116,21 @@ struct PVMoves {
 // shallower and deeper in the tree during the search. Each search thread has
 // its own array of Stack objects, indexed by the current ply.
 struct Stack {
-    PVMoves*                  pv;
-    PieceToHistory*           continuationHistory;
-    PieceToCorrectionHistory* continuationCorrectionHistory;
-    CaptureHistoryEntry*      captureEntry;
-    StatsEntry<i16, 7183>*    mainEntry;
-    int                       ply;
-    Move                      currentMove;
-    Move                      excludedMove;
-    Value                     staticEval;
-    int                       statScore;
-    int                       moveCount;
-    bool                      inCheck;
-    bool                      ttPv;
-    bool                      ttHit;
-    bool                      followPV;
-    int                       cutoffCnt;
-    int                       reduction;
-    int                       priorNMPFailHigh;
-    Value                     evalRecord;
+    PVMoves*                    pv;
+    PieceToHistory*             continuationHistory;
+    CorrectionHistory<PieceTo>* continuationCorrectionHistory;
+    int                         ply;
+    Move                        currentMove;
+    Move                        excludedMove;
+    Value                       staticEval;
+    int                         statScore;
+    int                         moveCount;
+    bool                        inCheck;
+    bool                        ttPv;
+    bool                        ttHit;
+    bool                        followPV;
+    int                         cutoffCnt;
+    int                         reduction;
 };
 
 
@@ -141,13 +139,7 @@ struct Stack {
 // fail low). Score is normally set at -VALUE_INFINITE for all non-pv moves.
 struct RootMove {
 
-    explicit RootMove(Move m) {
-        pv.push_back(m);
-        previousPV.push_back(m);
-    }
-    void
-    update_pv(Value value, Value alpha, Value beta, int selectiveDepth, const PVMoves& childPv);
-    void update_statistics(Value value, u64 nodesSearched);
+    explicit RootMove(Move m) { pv.push_back(m); }
     bool extract_ponder_from_tt(const TranspositionTable& tt, Position& pos);
     bool is_inexact() const { return inexactLower || inexactUpper; }
     bool is_exact_loss() const {
@@ -189,7 +181,9 @@ struct LimitsType {
         ponderMode                                  = false;
     }
 
-    bool use_time_management() const { return time[WHITE] || time[BLACK]; }
+    bool use_time_management() const {
+        return Distributed::is_root() && (time[WHITE] || time[BLACK]);
+    }
 
     std::vector<std::string> searchmoves;
     TimePoint                time[COLOR_NB], inc[COLOR_NB], npmsec, movetime, startTime;
@@ -222,6 +216,14 @@ struct SharedState {
 
 class Worker;
 
+// Null Object Pattern, implement a common interface for the SearchManagers.
+// A Null Object will be given to non-mainthread workers.
+class ISearchManager {
+   public:
+    virtual ~ISearchManager() {}
+    virtual void check_time(Search::Worker&) = 0;
+};
+
 struct InfoShort {
     int   depth;
     Score score;
@@ -238,6 +240,14 @@ struct InfoFull: InfoShort {
     usize            tbHits;
     std::string_view pv;
     int              hashfull;
+
+    std::vector<char> serialize() const;
+
+    // NOTE: The returned InfoFull will contain string_views that point
+    // into the given buffer, so it must live (and not be reallocated)
+    // (and not be reallocated) for at least as long as you want to
+    // access fields in the InfoFull.
+    static InfoFull unserialize(const std::vector<char>& buf);
 };
 
 struct InfoIteration {
@@ -276,7 +286,7 @@ struct Skill {
 
 // SearchManager manages the search from the main thread. It is responsible for
 // keeping track of the time, and storing data strictly related to the main thread.
-class SearchManager {
+class SearchManager: public ISearchManager {
    public:
     using UpdateShort    = std::function<void(const InfoShort&)>;
     using UpdateFull     = std::function<void(const InfoFull&)>;
@@ -293,17 +303,15 @@ class SearchManager {
     };
 
 
-    SearchManager(const UpdateContext& updateContext) :
+    SearchManager(UpdateContext& updateContext) :
         updates(updateContext) {}
 
-    void check_time(Search::Worker& worker);
+    void check_time(Search::Worker& worker) override;
 
     void output_pv(Search::Worker&           worker,
                    const ThreadPool&         threads,
                    const TranspositionTable& tt,
                    Depth                     depth);
-
-    void clear();
 
     Stockfish::TimeManagement tm;
     double                    originalTimeAdjust;
@@ -316,7 +324,12 @@ class SearchManager {
     Value                bestPreviousAverageScore;
     bool                 stopOnPonderhit;
 
-    const UpdateContext& updates;
+    UpdateContext& updates;
+};
+
+class NullSearchManager: public ISearchManager {
+   public:
+    void check_time(Search::Worker&) override {}
 };
 
 // Search::Worker is the class that does the actual search.
@@ -324,9 +337,14 @@ class SearchManager {
 // of the search history, and storing data required for the search.
 class Worker {
    public:
-    Worker(
-      SharedState&, std::unique_ptr<SearchManager>, usize, usize, usize, NumaReplicatedAccessToken);
+    Worker(SharedState&,
+           std::unique_ptr<ISearchManager>,
+           usize,
+           usize,
+           usize,
+           NumaReplicatedAccessToken);
 
+    // Called at instantiation to initialize reductions tables.
     // Reset histories, usually before a new game.
     void clear();
 
@@ -342,8 +360,30 @@ class Worker {
     ButterflyHistory mainHistory;
     LowPlyHistory    lowPlyHistory;
 
-    CapturePieceToHistory         captureHistory;
-    ContinuationCorrectionHistory continuationCorrectionHistory;
+    CapturePieceToHistory           captureHistory;
+    CorrectionHistory<Continuation> continuationCorrectionHistory;
+
+#ifdef USE_MPI
+    struct {
+        std::mutex                                     mutex;
+        Distributed::TTCache<Distributed::TTCacheSize> buffer = {};
+    } ttCache;
+#endif
+
+    RelaxedAtomic<u64> TTsaves;
+
+    friend void Distributed::save(TranspositionTable&,
+                                  ThreadPool&,
+                                  Search::Worker*,
+                                  TTWriter ttWriter,
+                                  Key      k,
+                                  Value    v,
+                                  bool     PvHit,
+                                  Bound    b,
+                                  Depth    d,
+                                  Move     m,
+                                  Value    ev,
+                                  u8       generation8);
 
     TTMoveHistory    ttMoveHistory;
     SharedHistories& sharedHistory;
@@ -351,11 +391,11 @@ class Worker {
 
    private:
     bool iterative_deepening();
-    void search_aspiration_window(Stack* ss, usize multiPV, int searchAgainCounter);
 
+    void do_move(Position& pos, const Move move, StateInfo& st, Stack* const ss);
     void
-    do_move(Position& pos, const Move move, const bool givesCheck, const bool capture, Stack& ss);
-    void do_null_move(Position& pos, Stack* const ss);
+    do_move(Position& pos, const Move move, StateInfo& st, const bool givesCheck, Stack* const ss);
+    void do_null_move(Position& pos, StateInfo& st, Stack* const ss);
     void undo_move(Position& pos, const Move move);
     void undo_null_move(Position& pos);
 
@@ -368,13 +408,12 @@ class Worker {
     template<NodeType nodeType>
     Value qsearch(Position& pos, Stack* ss, Value alpha, Value beta);
 
-    int reduction(bool i, Depth d, int mn) const;
+    int reduction(bool i, Depth d, int mn, int delta) const;
 
     // Pointer to the search manager, only allowed to be called by the main thread
     SearchManager* main_manager() const {
         assert(threadIdx == 0);
-        assert(manager.get() != nullptr);
-        return manager.get();
+        return static_cast<SearchManager*>(manager.get());
     }
 
     TimePoint elapsed() const;
@@ -387,18 +426,24 @@ class Worker {
     RelaxedAtomic<u64> nodes, tbHits, bestMoveChanges;
     int                selDepth, nmpMinPly;
 
+    Value optimism[COLOR_NB];
+
     Position  rootPos;
+    StateInfo rootState;
     RootMoves rootMoves;
     Depth     rootDepth;
-    bool      seekMate = false;
+    Value     rootDelta;
 
     PVMoves lastIterationIdxPV;
 
     usize                     threadIdx, numaThreadIdx, numaTotal;
     NumaReplicatedAccessToken numaAccessToken;
 
-    // The main thread has a SearchManager, the others have a nullptr
-    std::unique_ptr<SearchManager> manager;
+    // Reductions lookup table initialized at startup
+    std::array<int, MAX_MOVES> reductions;  // [depth or moveNumber]
+
+    // The main thread has a SearchManager, the others have a NullSearchManager
+    std::unique_ptr<ISearchManager> manager;
 
     Tablebases::Config tbConfig;
 
@@ -406,22 +451,6 @@ class Worker {
     ThreadPool&                                              threads;
     TranspositionTable&                                      tt;
     const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
-
-    // An eight-byte entry, plus a move array accessed only for deep bounds.
-    struct LocalBound {
-        u32 key;
-        i16 score;
-        u8 depth;
-        u8 flags;
-    };
-    static_assert(sizeof(LocalBound) == 8);
-    struct LocalTable {
-        static constexpr usize Size = 4096;
-        LocalBound entries[Size];
-        Move moves[Size];
-    };
-    std::unique_ptr<LocalTable> bounds;
-    u8 boundAge = 0;
 
     // Used by NNUE
     Eval::NNUE::AccumulatorStack  accumulatorStack;

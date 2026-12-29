@@ -25,10 +25,12 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <new>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -186,6 +188,7 @@ class SharedMemoryBackend {
    public:
     enum class Status {
         Success,
+        LargePageAllocationError,
         FileMappingError,
         MapViewError,
         MutexCreateError,
@@ -197,7 +200,7 @@ class SharedMemoryBackend {
     static constexpr DWORD IS_INITIALIZED_VALUE = 1;
 
     SharedMemoryBackend() :
-        status(Status::NotInitialized) {}
+        status(Status::NotInitialized) {};
 
     SharedMemoryBackend(const std::string& shm_name, const T& value) :
         status(Status::NotInitialized) {
@@ -212,6 +215,8 @@ class SharedMemoryBackend {
         {
         case Status::Success :
             return std::nullopt;
+        case Status::LargePageAllocationError :
+            return "Failed to allocate large page memory";
         case Status::FileMappingError :
             return "Failed to create file mapping: " + last_error_message;
         case Status::MapViewError :
@@ -273,7 +278,7 @@ class SharedMemoryBackend {
         const usize total_size = sizeof(T) + sizeof(IS_INITIALIZED_VALUE);
 
         // Try allocating with large pages first.
-        hMapFile = windows_try_with_large_page_privileges(
+        hMapFile = windows_try_with_large_page_priviliges(
           [&](usize largePageSize) {
               const usize total_size_aligned =
                 (total_size + largePageSize - 1) / largePageSize * largePageSize;
@@ -313,7 +318,7 @@ class SharedMemoryBackend {
             const DWORD err    = GetLastError();
             last_error_message = GetLastErrorAsString(err);
             status             = Status::MapViewError;
-            cleanup();
+            cleanup_partial();
             return;
         }
 
@@ -325,20 +330,18 @@ class SharedMemoryBackend {
             const DWORD err    = GetLastError();
             last_error_message = GetLastErrorAsString(err);
             status             = Status::MutexCreateError;
-            cleanup();
+            cleanup_partial();
             return;
         }
 
         DWORD wait_result = WaitForSingleObject(hMutex, INFINITE);
-        // WAIT_ABANDONED also grants ownership. In that case the initialization
-        // flag below determines whether the previous owner completed its work.
-        if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED)
+        if (wait_result != WAIT_OBJECT_0)
         {
             const DWORD err    = GetLastError();
             last_error_message = GetLastErrorAsString(err);
             status             = Status::MutexWaitError;
             CloseHandle(hMutex);
-            cleanup();
+            cleanup_partial();
             return;
         }
 
@@ -362,11 +365,24 @@ class SharedMemoryBackend {
             const DWORD err    = GetLastError();
             last_error_message = GetLastErrorAsString(err);
             status             = Status::MutexReleaseError;
-            cleanup();
+            cleanup_partial();
             return;
         }
 
         status = Status::Success;
+    }
+
+    void cleanup_partial() {
+        if (pMap != nullptr)
+        {
+            UnmapViewOfFile(pMap);
+            pMap = nullptr;
+        }
+        if (hMapFile)
+        {
+            CloseHandle(hMapFile);
+            hMapFile = 0;
+        }
     }
 
     void cleanup() {
@@ -521,10 +537,14 @@ struct SystemWideSharedConstant {
         std::string shm_name = buf;
 
 #if defined(USE_UNIX_SHM)
-        // POSIX shared memory names must start with a slash, hash ensures it is short enough everywhere.
+        // POSIX shared memory names must start with a slash
         shm_name = "/sf_" + createHashString(shm_name);
 
-        assert(shm_name.size() <= NAME_MAX);
+        // hash name and make sure it is not longer than SF_MAX_SEM_NAME_LEN
+        if (shm_name.size() > SF_MAX_SEM_NAME_LEN)
+        {
+            shm_name = shm_name.substr(0, SF_MAX_SEM_NAME_LEN - 1);
+        }
 #endif
 
         SharedMemoryBackend<T> shm_backend(shm_name, value);

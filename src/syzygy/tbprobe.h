@@ -41,7 +41,6 @@ namespace Stockfish::Tablebases {
 struct Config {
     int   cardinality = 0;
     bool  rootInTB    = false;
-    bool  dtzRanked   = false;
     bool  useRule50   = false;
     Depth probeDepth  = 0;
 };

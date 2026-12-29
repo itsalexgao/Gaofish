@@ -23,7 +23,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <initializer_list>
 #include <iterator>
 #include <optional>
 #include <sstream>
@@ -34,6 +33,7 @@
 #include <vector>
 
 #include "benchmark.h"
+#include "cluster.h"
 #include "engine.h"
 #include "memory.h"
 #include "movegen.h"
@@ -61,8 +61,12 @@ overload(Ts...) -> overload<Ts...>;
 void UCIEngine::print_info_string(std::string_view str) {
     sync_cout_start();
     for (auto& line : split(str, "\n"))
+    {
         if (!is_whitespace(line))
+        {
             std::cout << "info string " << line << '\n';
+        }
+    }
     sync_cout_end();
 }
 
@@ -98,7 +102,8 @@ void UCIEngine::loop() {
     do
     {
         if (cli.argc == 1
-            && !getline(std::cin, cmd))  // Wait for an input or an end-of-file (EOF) indication
+            && !Distributed::getline(std::cin,
+                                     cmd))  // Wait for an input or an end-of-file (EOF) indication
             cmd = "quit";
 
         currentCmd = cmd;
@@ -117,7 +122,7 @@ void UCIEngine::loop() {
         else if (token == "ponderhit")
             engine.set_ponderhit(false);
 
-        else if (token == "uci")
+        else if (token == "uci" && Distributed::is_root())
         {
             sync_cout << "id name " << engine_info(true) << "\n"
                       << engine.get_options() << sync_endl;
@@ -138,26 +143,28 @@ void UCIEngine::loop() {
             position(is);
         else if (token == "ucinewgame")
             engine.search_clear();
-        else if (token == "isready")
+        else if (token == "isready" && Distributed::is_root())
             sync_cout << "readyok" << sync_endl;
 
         // Add custom non-UCI commands, mainly for debugging purposes.
         else if (token == "flip")
         {
             if (auto err = engine.flip())
+            {
                 terminate_on_critical_error(err->what());
+            }
         }
         else if (token == "bench")
             bench(is);
         else if (token == BenchmarkCommand)
             benchmark(is);
-        else if (token == "d")
+        else if (token == "d" && Distributed::is_root())
             sync_cout << engine.visualize() << sync_endl;
-        else if (token == "eval")
+        else if (token == "eval" && Distributed::is_root())
             engine.trace_eval();
-        else if (token == "compiler")
+        else if (token == "compiler" && Distributed::is_root())
             sync_cout << compiler_info() << sync_endl;
-        else if (token == "export_net")
+        else if (token == "export_net" && Distributed::is_root())
         {
             std::optional<std::filesystem::path> file;
             std::string                          filename;
@@ -167,7 +174,9 @@ void UCIEngine::loop() {
 
             engine.save_network(file);
         }
-        else if (token == "--help" || token == "help" || token == "--license" || token == "license")
+        else if ((token == "--help" || token == "help" || token == "--license"
+                  || token == "license")
+                 && Distributed::is_root())
             sync_cout
               << "\nStockfish is a powerful chess engine for playing and analyzing."
                  "\nIt is released as free software licensed under the GNU GPLv3 License."
@@ -176,7 +185,7 @@ void UCIEngine::loop() {
                  "\nFor any further information, visit https://github.com/official-stockfish/Stockfish#readme"
                  "\nor read the corresponding README.md and Copying.txt files distributed along with this program.\n"
               << sync_endl;
-        else if (!token.empty() && token[0] != '#')
+        else if (!token.empty() && token[0] != '#' && Distributed::is_root())
             sync_cout << "Unknown command: '" << cmd << "'. Type help for more information."
                       << sync_endl;
 
@@ -227,11 +236,6 @@ Search::LimitsType UCIEngine::parse_limits(std::istream& is) {
             terminate_on_critical_error("Invalid argument for '" + token + "'");
     }
 
-    // Sanitize negative time values, zero for stm means no TM
-    for (auto* t : {&limits.time[WHITE], &limits.time[BLACK], &limits.movetime})
-        if (*t < 0)
-            *t = 1;
-
     return limits;
 }
 
@@ -270,8 +274,9 @@ void UCIEngine::bench(std::istream& args) {
 
         if (token == "go" || token == "eval")
         {
-            std::cerr << "\nPosition: " << cnt++ << '/' << num << " (" << engine.fen() << ")"
-                      << std::endl;
+            if (Distributed::is_root())
+                std::cerr << "\nPosition: " << cnt++ << '/' << num << " (" << engine.fen() << ")"
+                          << std::endl;
             if (token == "go")
             {
                 Search::LimitsType limits = parse_limits(is);
@@ -287,7 +292,7 @@ void UCIEngine::bench(std::istream& args) {
                 nodes += nodesSearched;
                 nodesSearched = 0;
             }
-            else
+            else if (Distributed::is_root())
                 engine.trace_eval();
         }
         else if (token == "setoption")
@@ -305,10 +310,11 @@ void UCIEngine::bench(std::istream& args) {
 
     dbg_print();
 
-    std::cerr << "\n==========================="    //
-              << "\nTotal time (ms) : " << elapsed  //
-              << "\nNodes searched  : " << nodes    //
-              << "\nNodes/second    : " << 1000 * nodes / elapsed << std::endl;
+    if (Distributed::is_root())
+        std::cerr << "\n==========================="    //
+                  << "\nTotal time (ms) : " << elapsed  //
+                  << "\nNodes searched  : " << nodes    //
+                  << "\nNodes/second    : " << 1000 * nodes / elapsed << std::endl;
 
     // reset callback, to not capture a dangling reference to nodesSearched
     engine.set_on_update_full([&](const auto& i) { on_update_full(i, options["UCI_ShowWDL"]); });
@@ -361,7 +367,9 @@ void UCIEngine::benchmark(std::istream& args) {
         else if (token == "position")
             position(is);
         else if (token == "ucinewgame")
+        {
             engine.search_clear();  // search_clear may take a while
+        }
 
         if (cnt > NUM_WARMUP_POSITIONS)
             break;
@@ -429,7 +437,9 @@ void UCIEngine::benchmark(std::istream& args) {
         else if (token == "position")
             position(is);
         else if (token == "ucinewgame")
+        {
             engine.search_clear();  // search_clear may take a while
+        }
     }
 
     // Ensure positivity to avoid a 'divide by zero'
@@ -476,14 +486,9 @@ void UCIEngine::benchmark(std::istream& args) {
     init_search_update_listeners();
 }
 
-void UCIEngine::apply_idle(const std::function<void()>& mutate) {
-    engine.stop();
-    engine.wait_for_search_finished();
-    mutate();
-}
-
 void UCIEngine::setoption(std::istringstream& is) {
-    apply_idle([&] { engine.get_options().setoption(is); });
+    engine.wait_for_search_finished();
+    engine.get_options().setoption(is);
 }
 
 u64 UCIEngine::perft(const Search::LimitsType& limits) {
@@ -492,11 +497,14 @@ u64 UCIEngine::perft(const Search::LimitsType& limits) {
         terminate_on_critical_error(err->what());
 
     auto nodes = std::get<u64>(result);
-    sync_cout << "\nNodes searched: " << nodes << "\n" << sync_endl;
+    if (Distributed::is_root())
+        sync_cout << "\nNodes searched: " << nodes << "\n" << sync_endl;
     return nodes;
 }
 
 void UCIEngine::position(std::istringstream& is) {
+    const std::string fullCommand = is.str();
+
     std::string token, fen;
 
     is >> token;
@@ -515,11 +523,15 @@ void UCIEngine::position(std::istringstream& is) {
     std::vector<std::string> moves;
 
     while (is >> token)
+    {
         moves.push_back(token);
+    }
 
     auto err = engine.set_position(fen, moves);
     if (err.has_value())
+    {
         terminate_on_critical_error(err->what());
+    }
 }
 
 namespace {
@@ -541,8 +553,8 @@ WinRateParams win_rate_params(const Position& pos) {
     constexpr double as[] = {-142.72052667, 372.35176398, -340.71073572, 415.23490212};
     constexpr double bs[] = {5.93832785, 15.61267078, -30.57816876, 69.63866711};
 
-    double a = ((as[0] * m + as[1]) * m + as[2]) * m + as[3];
-    double b = ((bs[0] * m + bs[1]) * m + bs[2]) * m + bs[3];
+    double a = (((as[0] * m + as[1]) * m + as[2]) * m) + as[3];
+    double b = (((bs[0] * m + bs[1]) * m + bs[2]) * m) + bs[3];
 
     return {a, b};
 }
@@ -635,7 +647,7 @@ std::string UCIEngine::to_lower(std::string str) {
 Move UCIEngine::to_move(const Position& pos, std::string str) {
     str = to_lower(str);
 
-    for (const auto& m : MoveList<ALL>(pos))
+    for (const auto& m : MoveList<LEGAL>(pos))
         if (str == move(m, pos.is_chess960()))
             return m;
 

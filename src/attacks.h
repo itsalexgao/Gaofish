@@ -24,146 +24,166 @@
 #include <initializer_list>
 #include <utility>
 
-#include "misc.h"
 #include "types.h"
 #include "bitboard.h"
 
-#if defined(USE_AVX2)
+#ifdef __aarch64__
+    #include <arm_acle.h>
+    #define USE_HYPERBOLA_QUINT
+#elif defined(__loongarch__) && __loongarch_grlen == 64
+    #define USE_HYPERBOLA_QUINT
+#elif defined(USE_AVX2)
     #include <immintrin.h>
-#elif defined(__wasm_simd128__)
-    #include <wasm_simd128.h>
-#endif
-#ifdef _MSC_VER
-    #include <cstdlib>  // _byteswap_uint64()
+    #define USE_DUAL_HYPERBOLA_QUINT
 #endif
 
 namespace Stockfish::Attacks {
 
-inline Bitboard byteswap_bb(Bitboard b) {
-#if defined(_MSC_VER) && !defined(__clang__)
-    return _byteswap_uint64(b);
-#else
-    return __builtin_bswap64(b);
-#endif
+void init();
+
+#ifdef USE_HYPERBOLA_QUINT
+
+inline Bitboard reverse_bb(Bitboard bb) {
+    #if __has_builtin(__builtin_bitreverse64)
+    return __builtin_bitreverse64(bb);
+    #else
+        #ifdef __aarch64__
+            #if defined(__GNUC__) && !defined(__clang__) \
+              && (__GNUC__ < 12 || (__GNUC__ == 12 && __GNUC_MINOR__ < 2))
+    // no rbit in arm_acle.h
+    Bitboard out;
+    asm("rbit %0, %1" : "=r"(out) : "r"(bb));
+    return out;
+            #else
+    return __rbitll(bb);
+            #endif
+        #else  // loongarch
+    Bitboard out;
+    asm("bitrev.d %0, %1" : "=r"(out) : "r"(bb));
+    return out;
+        #endif
+    #endif
 }
 
-// Sliding attacks by hyperbola quintessence,
-// see https://www.chessprogramming.org/Hyperbola_Quintessence
-struct alignas(32) DualMagic {
-    Bitboard maskDiag, maskAntidiag, maskFile, square;
+// Hyperbola quintessence implementation for ARM, thanks to the availability of an
+// efficient bit reversal instruction.
+// See https://www.chessprogramming.org/Hyperbola_Quintessence
+struct Magic {
+    // For rooks: file attacks, rank attacks. For bishops: diagonal/antidiagonal
+    Bitboard mask1, mask2;
+
+    Bitboard hyperbola(Square s, Bitboard occupied, Bitboard mask) const {
+        Bitboard o   = occupied & mask;
+        Bitboard fwd = o - square_bb(s);
+        Bitboard rev = reverse_bb(o) - square_bb(Square(63 - int(s)));
+        return (fwd ^ reverse_bb(rev)) & mask;
+    }
+
+    Bitboard attacks_bb(Square s, Bitboard occupied) const {
+        return hyperbola(s, occupied, mask1) | hyperbola(s, occupied, mask2);
+    }
 };
 
-using DualMagicTable  = std::array<DualMagic, SQUARE_NB>;
-using RankAttackTable = std::array<std::array<u8, FILE_NB>, 64>;
+const Magic& magic(Square s, PieceType pt);
 
-extern const DualMagicTable  DualMagics;
-extern const RankAttackTable RankAttacks;
+#elif defined(USE_DUAL_HYPERBOLA_QUINT)
 
-// We always compute [bishop, rook] attacks at once, then rely on
-// compiler's DCE and CSE to eliminate unneeded re-computations or extractions.
-//
-// File, diagonal and antidiagonal attacks can use a byte reversal because all
-// squares reside in different bytes. Rank attacks instead use the six inner
-// occupancy bits (edge blockers never change the attack set).
-sf_always_inline std::pair<Bitboard, Bitboard> both_attacks_bb(Square s, Bitboard occupied) {
-    const DualMagic& m = DualMagics[s];
+struct alignas(32) DualMagic {
+    // file, diagonal, unused, antidiagonal
+    Bitboard maskFile, maskDiag, maskNone, maskAntidiag;
+    // Precomputed 2 * square_bb(sq), 2 * reverse(square_bb(sq))
+    Bitboard r, rr;
 
-    const int      shift       = int(s) & 56;
-    const Bitboard occ6        = ((occupied >> shift) & 0x7e) >> 1;
-    const Bitboard rankAttacks = Bitboard(RankAttacks[occ6][file_of(s)]) << shift;
+    const u8* RESTRICT rankAttacksLookup;
+    // 8 * rank_of(sq)
+    int shift;
 
-#ifdef USE_AVX2
-    // Byteswap within each 64-bit lane
-    const auto bswap = [](__m256i v) {
-        return _mm256_shuffle_epi8(v, _mm256_set_epi8(8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4,
-                                                      5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1,
-                                                      2, 3, 4, 5, 6, 7));
-    };
+    // We always compute [bishop, rook] attacks at once, then rely on
+    // compiler's DCE and CSE to eliminate unneeded re-computations or extractions.
+    //
+    // When using hyperbola quintessence, file, diagonal and antidiagonal attacks
+    // can use a byte reversal rather than a full bit reversal (because all squares
+    // reside in different bytes). Rank attacks cannot. Thus, for rank attacks
+    // only, we use a compact lookup table indexed by the 6 inner bits of the rank's
+    // occupancy (the edge squares never affect the attack set).
+    std::pair<Bitboard, Bitboard> both_attacks_bb(Bitboard occupied) const {
+        // Byteswap within 128-bit elements
+        const auto bswap = [](__m256i v) {
+            return _mm256_shuffle_epi8(v, _mm256_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                                          13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+                                                          10, 11, 12, 13, 14, 15));
+        };
 
-    // Each lane contains a mask and we follow the scalar algorithm below
-    const __m256i mask = _mm256_load_si256(reinterpret_cast<const __m256i*>(&m));
-    const __m256i rs   = _mm256_set1_epi64x(m.square);
-    const __m256i rrs  = bswap(rs);
+        // Each lane contains a mask and we follow the same HQ algorithm as
+        // given above in the ARM64 code path
+        const __m256i mask = _mm256_load_si256(reinterpret_cast<const __m256i*>(this));
+        const __m256i rs   = _mm256_set1_epi64x(r);
+        const __m256i rrs  = _mm256_set1_epi64x(rr);
 
-    const __m256i o      = _mm256_and_si256(mask, _mm256_set1_epi64x(occupied));
-    const __m256i fwd    = _mm256_sub_epi64(o, rs);
-    const __m256i rev    = bswap(_mm256_sub_epi64(bswap(o), rrs));
-    const __m256i result = _mm256_and_si256(_mm256_xor_si256(fwd, rev), mask);
+        __m256i o      = _mm256_and_si256(mask, _mm256_set1_epi64x(occupied));
+        __m256i fwd    = _mm256_sub_epi64(o, rs);
+        __m256i rev    = bswap(_mm256_sub_epi64(bswap(o), rrs));
+        __m256i result = _mm256_and_si256(_mm256_xor_si256(fwd, rev), mask);
 
-    const __m128i diagonals = _mm256_castsi256_si128(result);
-    const __m128i bishop    = _mm_or_si128(diagonals, _mm_srli_si128(diagonals, 8));
-    const __m128i file      = _mm256_extracti128_si256(result, 1);
-    return {_mm_cvtsi128_si64(bishop), _mm_cvtsi128_si64(file) | rankAttacks};
-#elif defined(__wasm_simd128__)
-    // Byteswap within each 64-bit lane
-    const auto bswap = [](v128_t v) {
-        return wasm_i8x16_shuffle(v, v, 7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8);
-    };
+        // Lane 0: rook attacks (file only); lane 1: bishop attacks
+        __m128i rookBishop =
+          _mm_or_si128(_mm256_extracti128_si256(result, 1), _mm256_castsi256_si128(result));
 
-    const v128_t occ = wasm_i64x2_splat(i64(occupied));
-    const v128_t rs  = wasm_i64x2_splat(i64(m.square));
-    const v128_t rrs = bswap(rs);
+        Bitboard rowOccupancy = rankAttacksLookup[(occupied >> (shift + 1)) & 0x3f];
+        Bitboard rankAttacks  = rowOccupancy << shift;
 
-    // Two lanes of the scalar algorithm below
-    const auto hyperbola2 = [&](v128_t mask) {
-        const v128_t o   = wasm_v128_and(mask, occ);
-        const v128_t fwd = wasm_i64x2_sub(o, rs);
-        const v128_t rev = bswap(wasm_i64x2_sub(bswap(o), rrs));
-        return wasm_v128_and(wasm_v128_xor(fwd, rev), mask);
-    };
+        // [bishop, rook]
+        return {_mm_extract_epi64(rookBishop, 1), _mm_cvtsi128_si64(rookBishop) + rankAttacks};
+    }
+};
 
-    // Bishop: [diagonal, antidiagonal]; rook: [file, none]. A query for one
-    // piece type then computes only one vector.
-    const v128_t diags = hyperbola2(wasm_v128_load(&m.maskDiag));
-    const v128_t file  = hyperbola2(wasm_v128_load64_zero(&m.maskFile));
-    return {Bitboard(wasm_i64x2_extract_lane(diags, 0) | wasm_i64x2_extract_lane(diags, 1)),
-            Bitboard(wasm_i64x2_extract_lane(file, 0)) | rankAttacks};
+extern const std::array<DualMagic, SQUARE_NB> DualMagics;
+inline const DualMagic&                       dual_magic(Square s) { return DualMagics[s]; }
+
 #else
-    const Bitboard rr        = byteswap_bb(m.square);
-    const auto     hyperbola = [&](Bitboard mask) {
-        const Bitboard o = occupied & mask;
-        return ((o - m.square) ^ byteswap_bb(byteswap_bb(o) - rr)) & mask;
-    };
+// Magic holds all magic bitboards relevant data for a single square
+struct Magic {
+    Bitboard  mask;
+    Bitboard* attacks;
+    Bitboard  magic;
+    unsigned  shift;
 
-    return {hyperbola(m.maskDiag) | hyperbola(m.maskAntidiag), hyperbola(m.maskFile) | rankAttacks};
+    // Compute the attack's index using the 'magic bitboards' approach
+    unsigned index(Bitboard occupied) const {
+        if (Is64Bit)
+            return unsigned(((occupied & mask) * magic) >> shift);
+
+        unsigned lo = unsigned(occupied) & unsigned(mask);
+        unsigned hi = unsigned(occupied >> 32) & unsigned(mask >> 32);
+        return (lo * unsigned(magic) ^ hi * unsigned(magic >> 32)) >> shift;
+    }
+
+    Bitboard attacks_bb([[maybe_unused]] Square s, Bitboard occupied) const {
+        return attacks[index(occupied)];
+    }
+};
+
+const Magic& magic(Square s, PieceType pt);
+
 #endif
-}
 
-using SquareBB     = std::array<Bitboard, SQUARE_NB>;
-using SquarePairBB = std::array<SquareBB, SQUARE_NB>;
+extern Bitboard LineBB[SQUARE_NB][SQUARE_NB];
+extern Bitboard BetweenBB[SQUARE_NB][SQUARE_NB];
+extern Bitboard RayPassBB[SQUARE_NB][SQUARE_NB];
 
-extern const SquarePairBB LineBB;
-extern const SquarePairBB BetweenBB;
-extern const SquarePairBB inverse_RayPassBB;
-
-// horizontal/vertical/diagonal line passing through s1 and s2
 inline Bitboard line_bb(Square s1, Square s2) {
     assert(is_ok(s1) && is_ok(s2));
     return LineBB[s1][s2];
 }
 
-// horizontal/vertical/diagonal line segment from s1 to s2,
-// excluding s1 but including s2
 inline Bitboard between_bb(Square s1, Square s2) {
     assert(is_ok(s1) && is_ok(s2));
     return BetweenBB[s1][s2];
 }
 
-// ray going from s1 to s2 and past, excluding s1
 inline Bitboard ray_pass_bb(Square s1, Square s2) {
     assert(is_ok(s1) && is_ok(s2));
-    return inverse_RayPassBB[s2][s1];
-}
-
-// diagonal / antidiagonal passing through s, excluding s
-inline Bitboard diag_mask_bb(Square s) {
-    assert(is_ok(s));
-    return DualMagics[s].maskDiag;
-}
-
-inline Bitboard antidiag_mask_bb(Square s) {
-    assert(is_ok(s));
-    return DualMagics[s].maskAntidiag;
+    return RayPassBB[s1][s2];
 }
 
 // Returns the bitboard of target square for the given step
@@ -239,24 +259,39 @@ inline constexpr auto PseudoAttacks = []() constexpr {
     return attacks;
 }();
 
+inline constexpr auto PawnPushOrAttacks = []() constexpr {
+    std::array<std::array<Bitboard, SQUARE_NB>, COLOR_NB> attacks{};
+
+    for (Square s1 = SQ_A1; s1 <= SQ_H8; ++s1)
+    {
+        attacks[WHITE][s1] = pawn_single_push_bb(WHITE, square_bb(s1)) | PseudoAttacks[WHITE][s1];
+        attacks[BLACK][s1] = pawn_single_push_bb(BLACK, square_bb(s1)) | PseudoAttacks[BLACK][s1];
+    }
+
+    return attacks;
+}();
+
 // Returns the pseudo attacks of the given piece type
 // assuming an empty board.
-sf_always_inline constexpr Bitboard attacks_bb(PieceType pt, Square s, Color c = COLOR_NB) {
+template<PieceType Pt>
+inline Bitboard attacks_bb(Square s, Color c = COLOR_NB) {
 
-    assert((pt != PAWN || c < COLOR_NB) && is_ok(s));
-    return pt == PAWN ? PseudoAttacks[c][s] : PseudoAttacks[pt][s];
+    assert((Pt != PAWN || c < COLOR_NB) && is_ok(s));
+    return Pt == PAWN ? PseudoAttacks[c][s] : PseudoAttacks[Pt][s];
 }
 
 // Returns the attacks by the given piece
 // assuming the board is occupied according to the passed Bitboard.
 // Sliding piece attacks do not continue past an occupied square.
-sf_always_inline Bitboard attacks_bb(PieceType pt, Square s, Bitboard occupied) {
+template<PieceType Pt>
+inline Bitboard attacks_bb(Square s, Bitboard occupied) {
 
-    assert(pt != PAWN && is_ok(s));
+    assert(Pt != PAWN && is_ok(s));
 
-    [[maybe_unused]] const auto [bishop, rook] = both_attacks_bb(s, occupied);
+#ifdef USE_DUAL_HYPERBOLA_QUINT
+    [[maybe_unused]] const auto [bishop, rook] = dual_magic(s).both_attacks_bb(occupied);
 
-    switch (pt)
+    switch (Pt)
     {
     case BISHOP :
         return bishop;
@@ -265,8 +300,53 @@ sf_always_inline Bitboard attacks_bb(PieceType pt, Square s, Bitboard occupied) 
     case QUEEN :
         return bishop | rook;
     default :
+        return PseudoAttacks[Pt][s];
+    }
+#else
+    switch (Pt)
+    {
+    case BISHOP :
+    case ROOK :
+        return magic(s, Pt).attacks_bb(s, occupied);
+    case QUEEN :
+        return attacks_bb<BISHOP>(s, occupied) | attacks_bb<ROOK>(s, occupied);
+    default :
+        return PseudoAttacks[Pt][s];
+    }
+#endif
+}
+
+inline std::pair<Bitboard, Bitboard> both_attacks_bb(Square s, Bitboard occupied) {
+#ifdef USE_DUAL_HYPERBOLA_QUINT
+    return dual_magic(s).both_attacks_bb(occupied);
+#else
+    return {attacks_bb<BISHOP>(s, occupied), attacks_bb<ROOK>(s, occupied)};
+#endif
+}
+
+// Returns the attacks by the given piece
+// assuming the board is occupied according to the passed Bitboard.
+// Sliding piece attacks do not continue past an occupied square.
+inline Bitboard attacks_bb(PieceType pt, Square s, Bitboard occupied) {
+
+    assert(pt != PAWN && is_ok(s));
+
+    switch (pt)
+    {
+    case BISHOP :
+        return attacks_bb<BISHOP>(s, occupied);
+    case ROOK :
+        return attacks_bb<ROOK>(s, occupied);
+    case QUEEN :
+        return attacks_bb<QUEEN>(s, occupied);
+    default :
         return PseudoAttacks[pt][s];
     }
+}
+
+inline Bitboard attacks_bb(Piece pc, Square s, Bitboard occupied) {
+    return type_of(pc) == PAWN ? PseudoAttacks[color_of(pc)][s]
+                               : attacks_bb(type_of(pc), s, occupied);
 }
 
 }  // namespace Stockfish::Attacks

@@ -20,7 +20,6 @@
 #define MOVEPICK_H_INCLUDED
 
 #include "history.h"
-#include "misc.h"
 #include "movegen.h"
 #include "types.h"
 
@@ -28,11 +27,9 @@ namespace Stockfish {
 
 class Position;
 
-enum Stages : i8;
-
-// The MovePicker class is used to pick one legal move at a time from the
+// The MovePicker class is used to pick one pseudo-legal move at a time from the
 // current position. The most important method is next_move(), which emits one
-// new legal move on every call, until there are no moves left, when
+// new pseudo-legal move on every call, until there are no moves left, when
 // Move::none() is returned. In order to improve the efficiency of the alpha-beta
 // algorithm, MovePicker attempts to return the moves which are most likely to get
 // a cut-off first.
@@ -58,7 +55,7 @@ class MovePicker {
     template<typename Pred>
     Move select(Pred);
     template<GenType T>
-    ExtMove* generate_and_score();
+    ExtMove* score(const MoveList<T>&);
 
     const Position&              pos;
     const ButterflyHistory*      mainHistory;
@@ -67,9 +64,8 @@ class MovePicker {
     const PieceToHistory**       continuationHistory;
     const SharedHistories*       sharedHistory;
     Move                         ttMove;
-    ExtMove *                    cur, *endCur, *endBadCaptures, *endBadMoves;
-    Stages                       stage;
-    Stages                       first_stage;
+    ExtMove *                    cur, *endCur, *endBadCaptures, *endCaptures, *endGenerated;
+    int                          stage;
     int                          threshold;
     Depth                        depth;
     int                          ply;

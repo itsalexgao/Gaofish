@@ -23,13 +23,14 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <tuple>
 #include <filesystem>
 
-#include "../misc.h"
 #include "../types.h"
+#include "../misc.h"
 #include "nnue_architecture.h"
-#include "nnue_common.h"
 #include "nnue_feature_transformer.h"
 #include "nnue_misc.h"
 
@@ -41,6 +42,8 @@ namespace Stockfish::Eval::NNUE {
 
 class AccumulatorStack;
 struct AccumulatorCaches;
+
+using NetworkOutput = std::tuple<Value, Value>;
 
 // The network must be a trivial type, i.e. the memory must be in-line.
 // This is required to allow sharing the network via shared memory, as
@@ -55,17 +58,16 @@ class Network {
     Network& operator=(const Network& other) = default;
     Network& operator=(Network&& other)      = default;
 
-    static void export_embedded(const std::optional<std::filesystem::path>& filename);
-
     void load(const std::filesystem::path& rootDirectory,
               std::filesystem::path        evalfilePath,
               EvalFile&                    evalFile);
+    bool save(const EvalFile& evalFile, const std::optional<std::filesystem::path>& filename) const;
 
     usize get_content_hash() const;
 
-    Value evaluate(const Position&    pos,
-                   AccumulatorStack&  accumulatorStack,
-                   AccumulatorCaches& cache) const;
+    NetworkOutput evaluate(const Position&    pos,
+                           AccumulatorStack&  accumulatorStack,
+                           AccumulatorCaches& cache) const;
 
 
     void verify(const std::function<void(std::string_view)>& f,
@@ -82,30 +84,26 @@ class Network {
    private:
     void initialize();
 
-    bool load(std::istream&);
+    bool                       save(std::ostream&, const std::string&) const;
+    std::optional<std::string> load(std::istream&);
 
-    bool read_header(std::istream&, u32*) const;
+    bool read_header(std::istream&, u32*, std::string*) const;
+    bool write_header(std::ostream&, u32, const std::string&) const;
 
-    bool read_parameters(std::istream&);
-
-    int layer_stack(const Position& pos) const;
+    bool read_parameters(std::istream&, std::string&);
+    bool write_parameters(std::ostream&, const std::string&) const;
 
     // Input feature converter
     FeatureTransformer featureTransformer;
 
     // Evaluation function
     NetworkArchitecture network[LayerStacks];
-    u16                 layerStackFallback[RawLayerStacks];
-    u16                 layerStackIndex[RawLayerStacks];
-    IndexType           storedLayerStacks = 0;
 
     bool initialized = false;
 
-    static constexpr u32 LayerStackTableHash = 0x5A7AB1E5u;
-
     // Hash value of evaluation function structure
-    static constexpr u32 hash = FeatureTransformer::get_hash_value()
-                              ^ NetworkArchitecture::get_hash_value() ^ LayerStackTableHash;
+    static constexpr u32 hash =
+      FeatureTransformer::get_hash_value() ^ NetworkArchitecture::get_hash_value();
 
     friend struct AccumulatorCaches;
 };

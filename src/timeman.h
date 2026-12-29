@@ -22,8 +22,8 @@
 
 #include <limits>
 
+#include "cluster.h"
 #include "misc.h"
-#include "position.h"
 
 namespace Stockfish {
 
@@ -41,7 +41,6 @@ class TimeManagement {
     void init(Search::LimitsType& limits,
               Color               us,
               int                 ply,
-              const Position&     pos,
               const OptionsMap&   options,
               double&             originalTimeAdjust);
 
@@ -51,7 +50,7 @@ class TimeManagement {
     TimePoint elapsed(FUNC nodes) const {
         return useNodesTime ? TimePoint(nodes()) : elapsed_time();
     }
-    TimePoint elapsed_time() const { return now() - startTime; }
+    TimePoint elapsed_time() const { return now() - startTime; };
 
     void clear();
     void advance_nodes_time(i64 nodes);
@@ -63,11 +62,8 @@ class TimeManagement {
     TimePoint optimumTime = NoBound;
     TimePoint maximumTime = NoBound;
 
-    // Related to 'nodes as time' mode:
-    bool useNodesTime      = false;
-    i64  availableNodes    = -1;
-    int  previousMovesToGo = 0;
-    i64  cyclicBudget      = 0;
+    i64  availableNodes = -1;     // When in 'nodes as time' mode
+    bool useNodesTime   = false;  // True if we are in 'nodes as time' mode
 };
 
 }  // namespace Stockfish

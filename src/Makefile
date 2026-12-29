@@ -63,7 +63,6 @@ endif
 ifeq ($(target_windows),yes)
 	EXE = stockfish.exe
 else ifneq (,$(findstring wasm,$(ARCH)))
-	TARGET_KERNEL := Emscripten
 	EXE = stockfish.js
 else
 	EXE = stockfish
@@ -78,26 +77,26 @@ PGOBENCH = $(RUN_PREFIX) ./$(EXE) bench
 
 ### Source and object files
 SRCS = attacks.cpp benchmark.cpp bitboard.cpp evaluate.cpp main.cpp \
-	misc.cpp movegen.cpp movepick.cpp position.cpp \
+	misc.cpp movegen.cpp movepick.cpp position.cpp cluster.cpp \
 	search.cpp thread.cpp timeman.cpp tt.cpp uci.cpp ucioption.cpp tune.cpp syzygy/tbprobe.cpp \
 	nnue/nnue_accumulator.cpp nnue/nnue_misc.cpp nnue/network.cpp \
-	nnue/features/k32h3.cpp nnue/features/full_threats.cpp nnue/features/pp_3wide.cpp \
+	nnue/features/half_ka_v2_hm.cpp nnue/features/full_threats.cpp nnue/features/pp_3wide.cpp \
 	engine.cpp score.cpp memory.cpp
 
 OTHER_SRCS = universal/entry_x86.cpp universal/entry_arm64.cpp universal/entry_riscv64.cpp universal/nnue_embed.cpp
 
-HEADERS = attacks.h benchmark.h bitboard.h evaluate.h geometry.h history.h misc.h movegen.h movepick.h \
-		nnue/nnue_misc.h nnue/features/k32h3.h nnue/features/full_threats.h \
+HEADERS = attacks.h benchmark.h bitboard.h evaluate.h misc.h movegen.h movepick.h history.h \
+		nnue/nnue_misc.h nnue/features/half_ka_v2_hm.h nnue/features/full_threats.h \
 		nnue/features/pp_3wide.h nnue/layers/affine_transform.h nnue/layers/affine_transform_sparse_input.h \
 		nnue/layers/clipped_relu.h nnue/layers/sqr_clipped_relu.h nnue/nnue_accumulator.h \
 		nnue/nnue_architecture.h nnue/nnue_common.h nnue/nnue_feature_transformer.h nnue/simd.h \
 		nnue/nnz_helper.h position.h search.h syzygy/tbprobe.h thread.h thread_native.h timeman.h \
 		tt.h tune.h types.h uci.h ucioption.h perft.h nnue/network.h engine.h score.h numa.h memory.h shm.h shm_unix.h \
-		zobrist.h
+		cluster.h
 
 OBJS = $(notdir $(SRCS:.cpp=.o))
 
-SOURCE_DIRS = syzygy nnue nnue/features
+VPATH = syzygy:nnue:nnue/features
 
 ### ==========================================================================
 ### Section 2. High-level Configuration
@@ -136,6 +135,7 @@ SOURCE_DIRS = syzygy nnue nnue/features
 # lasx = yes/no       --- -mlasx             --- Use Loongson Advanced SIMD eXtension
 # relaxedsimd = y/n   --- -mrelaxed-simd     --- Use WebAssembly relaxed SIMD extension
 # syzygy = yes/no     --- -DNO_TABLEBASES    --- Support Syzygy tablebase probing
+# mpi = yes/no        --- -DUSE_MPI          --- Use Message Passing Interface
 #
 # Note that Makefile is space sensitive, so when adding new architectures
 # or modifying existing flags, you have to make sure there are no extra spaces
@@ -152,14 +152,14 @@ ifeq ($(ARCH),)
 endif
 
 ifeq ($(ARCH), native)
-   override ARCH := $(shell "$(SHELL)" ../scripts/get_native_properties.sh | cut -d " " -f 1)
+   override ARCH := $(shell $(SHELL) ../scripts/get_native_properties.sh | cut -d " " -f 1)
 endif
 
 # explicitly check for the list of supported architectures (as listed with make help),
 # the user can override with `make ARCH=x86-64-avx512icl SUPPORTED_ARCH=true`
 ifeq ($(ARCH), $(filter $(ARCH), \
                  x86-64-universal x86-64-avx512icl x86-64-vnni512 x86-64-avx512 x86-64-avxvnni \
-                 x86-64-bmi2 x86-64-avx2 x86-64-sse41-popcnt \
+                 x86-64-bmi2 x86-64-avx2 x86-64-sse41-popcnt x86-64-modern x86-64-ssse3 x86-64-sse3-popcnt \
                  x86-64 x86-32-sse41-popcnt x86-32-sse2 x86-32 ppc-64 ppc-64-altivec ppc-64-vsx ppc-32 e2k \
                  armv7 armv7-neon armv8 armv8-dotprod arm64-universal apple-silicon general-64 general-32 riscv64 \
                  riscv64-rva23 riscv64-universal loongarch64 loongarch64-lsx loongarch64-lasx wasm32 wasm32-relaxed-simd))
@@ -195,6 +195,7 @@ avx512icl = no
 altivec = no
 vsx = no
 neon = no
+mpi = no
 dotprod = no
 arm_version = 0
 rva23 = no
@@ -244,7 +245,23 @@ ifeq ($(findstring -sse2,$(ARCH)),-sse2)
 	sse2 = yes
 endif
 
+ifeq ($(findstring -ssse3,$(ARCH)),-ssse3)
+	sse = yes
+	sse2 = yes
+	ssse3 = yes
+endif
+
 ifeq ($(findstring -sse41,$(ARCH)),-sse41)
+	sse = yes
+	sse2 = yes
+	ssse3 = yes
+	sse41 = yes
+endif
+
+ifeq ($(findstring -modern,$(ARCH)),-modern)
+        $(warning *** ARCH=$(ARCH) is deprecated, defaulting to ARCH=x86-64-sse41-popcnt. Execute `make help` for a list of available architectures. ***)
+        $(shell sleep 5)
+	popcnt = yes
 	sse = yes
 	sse2 = yes
 	ssse3 = yes
@@ -480,10 +497,12 @@ endif
 ### 3.1 Selecting compiler (default = gcc)
 ifeq ($(MAKELEVEL),0)
        export ENV_CXXFLAGS := $(CXXFLAGS)
+       export ENV_DEPENDFLAGS := $(DEPENDFLAGS)
        export ENV_LDFLAGS := $(LDFLAGS)
 endif
 
 CXXFLAGS = $(ENV_CXXFLAGS) -Wall -Wcast-qual -fno-exceptions -std=c++17 $(EXTRACXXFLAGS)
+DEPENDFLAGS = $(ENV_DEPENDFLAGS) -std=c++17
 LDFLAGS = $(ENV_LDFLAGS) $(EXTRALDFLAGS)
 
 ifeq ($(COMP),)
@@ -501,7 +520,7 @@ ifeq ($(COMP),gcc)
 			LDFLAGS += -m$(bits)
 		endif
 	else ifeq ($(arch),loongarch64)
-		LDFLAGS += -latomic
+		CXXFLAGS += -latomic
 	else ifneq ($(arch),wasm32)
 		CXXFLAGS += -m$(bits)
 		LDFLAGS += -m$(bits)
@@ -538,14 +557,14 @@ ifeq ($(COMP),mingw)
 			CXX=i686-w64-mingw32-c++-posix
 		endif
 	endif
-	CXXFLAGS += -pedantic -Wextra -Wshadow -Wmissing-declarations
+	CXXFLAGS += -pedantic -Wextra -Wshadow -Wmissing-declarations -fconstexpr-ops-limit=500000000
 endif
 
 ifeq ($(COMP),icx)
 	comp=icx
 	CXX=icpx
 	CXXFLAGS += --intel -pedantic -Wextra -Wshadow -Wmissing-prototypes \
-		-Wconditional-uninitialized -Wabi -Wdeprecated
+		-Wconditional-uninitialized -Wabi -Wdeprecated -fconstexpr-steps=500000000
 endif
 
 ifeq ($(COMP),clang)
@@ -556,9 +575,9 @@ ifeq ($(COMP),clang)
 	endif
 
 	CXXFLAGS += -pedantic -Wextra -Wshadow -Wmissing-prototypes \
-	            -Wconditional-uninitialized -flax-vector-conversions=none
+	            -Wconditional-uninitialized -flax-vector-conversions=none -fconstexpr-steps=500000000
 
-	ifeq ($(filter $(TARGET_KERNEL),Darwin OpenBSD FreeBSD Emscripten),)
+	ifeq ($(filter $(TARGET_KERNEL),Darwin OpenBSD FreeBSD),)
 	ifeq ($(target_windows),)
 	ifneq ($(RTLIB),compiler-rt)
 		LDFLAGS += -latomic
@@ -572,20 +591,15 @@ ifeq ($(COMP),clang)
 			LDFLAGS += -m$(bits)
 		endif
 	else ifeq ($(arch),loongarch64)
-		LDFLAGS += -latomic
+		CXXFLAGS += -latomic
 	else
 		CXXFLAGS += -m$(bits)
 		LDFLAGS += -m$(bits)
 	endif
 endif
 
-ifneq ($(MACOSX_VERSION_MIN),)
-	mac_target_flags := -mmacosx-version-min=$(MACOSX_VERSION_MIN)
-else
-	mac_target_flags :=
-endif
-
 ifeq ($(TARGET_KERNEL),Darwin)
+	mac_target_flags := -mmacosx-version-min=10.15
 	ifneq ($(arch),any)
 		mac_target_flags += -arch $(arch)
 	endif
@@ -632,10 +646,6 @@ ifdef COMPCXX
 	CXX=$(COMPCXX)
 endif
 
-shell_quote = '$(subst ','"'"',$(1))'
-compiler_path := $(realpath $(shell command -v $(call shell_quote,$(firstword $(CXX))) 2>/dev/null))
-compiler_version := $(shell $(CXX) --version 2>/dev/null)
-
 # llvm-profdata must be version compatible with the specified CXX (be it clang, or the gcc alias)
 # make -j profile-build CXX=clang++-20 COMP=clang
 # Locate the version in the same directory as the compiler used,
@@ -665,13 +675,14 @@ endif
 
 ### Sometimes gcc is really clang
 ifeq ($(COMP),gcc)
-	gccisclang := $(findstring clang,$(compiler_version))
+	gccversion := $(shell $(CXX) --version 2>/dev/null)
+	gccisclang := $(findstring clang,$(gccversion))
 	ifneq ($(gccisclang),)
 		profile_make = clang-profile-make
 		profile_use = clang-profile-use
+		CXXFLAGS += -fconstexpr-steps=500000000
 	else
-		gccmajorv := $(shell $(CXX) -dumpversion 2>/dev/null | cut -f1 -d.)
-		CXXFLAGS += -Wstack-usage=128000 -fno-ipa-cp-clone
+		CXXFLAGS += -Wstack-usage=128000 -fno-ipa-cp-clone -fconstexpr-ops-limit=500000000
 	endif
 else ifeq ($(COMP),mingw)
 	CXXFLAGS += -fno-ipa-cp-clone
@@ -684,6 +695,19 @@ ifneq ($(OS),Android)
 		ifneq ($(COMP),ndk)
 		ifneq ($(arch),wasm32)
 			LDFLAGS += -lpthread
+
+			add_lrt = yes
+			ifeq ($(target_windows),yes)
+				add_lrt = no
+			endif
+
+			ifeq ($(TARGET_KERNEL),Darwin)
+				add_lrt = no
+			endif
+
+			ifeq ($(add_lrt),yes)
+				LDFLAGS += -lrt
+			endif
 		endif
 		endif
 	endif
@@ -706,11 +730,7 @@ endif
 ### 3.3 Optimization
 ifeq ($(optimize),yes)
 
-	CXXFLAGS += -O3 -fno-stack-protector
-	# AVX512ICL already explicitly unrolls the fixed-size NNUE kernels.
-	ifneq ($(comp)-$(avx512icl),gcc-yes)
-		CXXFLAGS += -funroll-loops
-	endif
+	CXXFLAGS += -O3 -funroll-loops
 
 	ifeq ($(comp),gcc)
 		ifeq ($(OS), Android)
@@ -891,11 +911,29 @@ ifeq ($(syzygy),no)
 	CXXFLAGS += -DNO_TABLEBASES
 endif
 
-### 3.8.1 Try to include git info for versioning
-GIT_SHA       := $(shell git rev-parse HEAD 2>/dev/null | cut -c 1-8 || true)
-GIT_DATE      := $(shell git show -s --date=format:%Y%m%d --format=%cd HEAD 2>/dev/null || true)
-GIT_DIFFINDEX := $(shell git update-index --refresh >/dev/null 2>&1; git -c core.filemode=false -c core.autocrlf=false  diff-index --quiet HEAD -- 2>/dev/null; [ $$? -eq 1 ] && echo 1 || true)
-COMPILER_DATE := $(if $(GIT_DATE),,$(shell date +%Y%m%d 2>/dev/null))
+### 3.8.1 Try to include git info for versioning and avoid recompiles if nothing changes
+BUILD_SHA_FILE       := .build_sha.txt
+BUILD_DATE_FILE      := .build_date.txt
+BUILD_DIFFINDEX_FILE := .build_diffindex.txt
+GIT_SHA              := $(shell git rev-parse HEAD 2>/dev/null | cut -c 1-8 || true)
+GIT_DATE             := $(shell git show -s --date=format:%Y%m%d --format=%cd HEAD 2>/dev/null || true)
+GIT_DIFFINDEX        := $(shell git update-index --refresh >/dev/null 2>&1; git -c core.filemode=false -c core.autocrlf=false  diff-index --quiet HEAD -- 2>/dev/null; [ $$? -eq 1 ] && echo 1 || true)
+COMPILER_DATE        := $(shell date +%Y%m%d 2>/dev/null)
+
+BUILD_DATE           := $(if $(GIT_DATE),$(GIT_DATE),$(COMPILER_DATE))
+
+define cache_file_contents
+$(shell \
+	if [ ! -f "$(1)" ] || [ "$$(cat "$(1)" 2>/dev/null)" != "$(2)" ]; then \
+		printf '%s\n' "$(2)" > "$(1)"; \
+	fi)
+endef
+
+ifneq ($(filter $(MAKECMDGOALS),help strip install clean net objclean profileclean format config-sanity),$(MAKECMDGOALS))
+_ := $(call cache_file_contents,$(BUILD_SHA_FILE),$(GIT_SHA))
+_ := $(call cache_file_contents,$(BUILD_DATE_FILE),$(BUILD_DATE))
+_ := $(call cache_file_contents,$(BUILD_DIFFINDEX_FILE),$(BUILD_DIFFINDEX))
+endif
 
 ### 3.8.2 Try to include architecture
 ifneq ($(ARCH), )
@@ -935,16 +973,7 @@ ifeq ($(debug),no)
 # GCC on some systems.
 	else ifeq ($(comp),gcc)
 		ifeq ($(gccisclang),)
-			# lto-partition=balanced is much faster on multi-core systems and
-			# has not been observed to reduce performance for gcc > 13.
-			# It is however not compatible with universal builds.
-			ifeq ($(UNIVERSAL_SLICE),true)
-				CXXFLAGS += -flto -flto-partition=one
-			else ifeq ($(shell test "$(gccmajorv)" -le 13 2>/dev/null && echo true),true)
-				CXXFLAGS += -flto -flto-partition=one
-			else
-				CXXFLAGS += -flto -flto-partition=balanced
-			endif
+			CXXFLAGS += -flto -flto-partition=one
 			LDFLAGS += $(CXXFLAGS) -flto=jobserver
 		else
 			CXXFLAGS += -flto=full
@@ -972,6 +1001,15 @@ ifeq ($(optimize), yes)
 	ifeq ($(comp), clang)
 		CXXFLAGS += -Xclang -mllvm -Xclang -inline-threshold=500
 	endif
+endif
+
+### 3.12 MPI
+ifneq (,$(findstring mpi, $(CXX)))
+	mpi = yes
+endif
+ifeq ($(mpi),yes)
+	CXXFLAGS += -DUSE_MPI -Wno-cast-qual -fexceptions
+	DEPENDFLAGS += -DUSE_MPI
 endif
 
 ### ==========================================================================
@@ -1006,6 +1044,9 @@ help:
 	echo "x86-64-bmi2             > x86 64-bit with bmi2 support" && \
 	echo "x86-64-avx2             > x86 64-bit with avx2 support" && \
 	echo "x86-64-sse41-popcnt     > x86 64-bit with sse41 and popcnt support" && \
+	echo "x86-64-modern           > deprecated, currently x86-64-sse41-popcnt" && \
+	echo "x86-64-ssse3            > x86 64-bit with ssse3 support" && \
+	echo "x86-64-sse3-popcnt      > x86 64-bit with sse3 compile and popcnt support" && \
 	echo "x86-64                  > x86 64-bit generic (with sse2 support)" && \
 	echo "x86-32-sse41-popcnt     > x86 32-bit with sse41 and popcnt support" && \
 	echo "x86-32-sse2             > x86 32-bit with sse2 support" && \
@@ -1049,7 +1090,7 @@ help:
 	echo "make -j profile-build ARCH=x86-64-avxvnni" && \
 	echo "make -j profile-build ARCH=x86-64-avxvnni COMP=gcc CXX=g++-12.0" && \
 	echo 'make -j profile-build ARCH=x86-64-universal RUN_PREFIX="/path/to/sde -future --" CXX=g++-15' && \
-	echo "make -j build ARCH=x86-64-sse41-popcnt COMP=clang" && \
+	echo "make -j build ARCH=x86-64-ssse3 COMP=clang" && \
 	echo ""
 ifneq ($(SUPPORTED_ARCH), true)
 	@echo "Specify a supported architecture with the ARCH option for more details"
@@ -1065,7 +1106,7 @@ endif
 	format analyze
 
 analyze: net config-sanity objclean
-	$(MAKE) -k ARCH=$(ARCH) COMP=$(COMP) ANALYZE_ONLY=yes $(OBJS)
+	$(MAKE) -k ARCH=$(ARCH) COMP=$(COMP) $(OBJS)
 
 ifeq ($(UNIVERSAL_BUILD),false)
 build: net config-sanity
@@ -1077,8 +1118,8 @@ profile-build: net config-sanity objclean profileclean
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) $(profile_make)
 	@echo ""
 	@echo "Step 2/4. Running benchmark for pgo-build ..."
-	$(PGOBENCH) > "$(scratch_prefix)PGOBENCH.out" 2>&1
-	tail -n 4 "$(scratch_prefix)PGOBENCH.out"
+	$(PGOBENCH) > PGOBENCH.out 2>&1
+	tail -n 4 PGOBENCH.out
 	@echo ""
 	@echo "Step 3/4. Building optimized executable ..."
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) objclean
@@ -1089,7 +1130,7 @@ profile-build: net config-sanity objclean profileclean
 endif
 
 # Default network filename, read from evaluate.h's EvalFileDefaultName.
-macos-lipo: NNUE_NET = $(shell grep -oE 'nn-[0-9a-f]+\.nnue' evaluate.h | head -1)
+macos-lipo: NNUE_NET = $(shell grep -oE 'nn-[0-9a-f]+\.nnue' $(CURDIR)/evaluate.h | head -1)
 macos-lipo:
 	@echo ""
 	@echo "Step 1/4. Building x86-64 slice (network shared from Apple-silicon slice) ..."
@@ -1102,7 +1143,7 @@ macos-lipo:
 	@echo ""
 	@echo "Step 3/4. Combining slices and locating the embedded network ..."
 	lipo -create $(EXE)-x86_64 $(EXE)-arm64 -output $(EXE)
-	"$(SHELL)" universal/patch_x86_slice.sh $(EXE) $(EXE)-x86_64 $(NNUE_NET)
+	$(SHELL) universal/patch_x86_slice.sh $(EXE) $(EXE)-x86_64 $(NNUE_NET)
 	@echo ""
 	@echo "Step 4/4. Re-combining slices with the patched x86-64 slice ..."
 	lipo -create $(EXE)-x86_64 $(EXE)-arm64 -output $(EXE)
@@ -1119,8 +1160,7 @@ else ifeq ($(comp), clang)
     SAVE_TEMPS := -Wl,--lto-emit-asm  # ld.lld doesn't have a save temps functionality
     use_lto_emit_asm := yes
   else
-    # Both LLD and LLVMgold can write the linked LTO object directly.
-    SAVE_TEMPS := -Wl,-plugin-opt=obj-path=$(basename $(EXE))$(LTO_OBJ_SUFFIX)
+    SAVE_TEMPS := -Wl,--save-temps
   endif
 else
   LTO_OBJ_SUFFIX := .ltrans0.ltrans.o
@@ -1180,15 +1220,11 @@ clean: objclean profileclean universalclean
 
 # clean binaries and objects
 objclean:
-	@rm -f stockfish stockfish.exe \
-	  $(foreach ext,cmd cmd.tmp,$(addsuffix .$(ext),.stockfish .stockfish.exe .stockfish.js)) \
-	  $(foreach ext,cmd cmd.tmp,$(addprefix $(TEMP_DIR)/.,$(addsuffix .$(ext),$(OBJS) stockfish stockfish.exe stockfish.js))) \
-	  $(foreach dir,. syzygy nnue nnue/features,$(addprefix $(dir)/,*.o .*.o.cmd .*.o.cmd.tmp))
+	@rm -f stockfish stockfish.exe *.o ./syzygy/*.o ./nnue/*.o ./nnue/features/*.o $(BUILD_SHA_FILE) $(BUILD_DATE_FILE) $(BUILD_DIFFINDEX_FILE)
 
 # clean auxiliary profiling files
 profileclean:
 	@rm -rf profdir
-	@rm -f $(TEMP_DIR)/PGOBENCH.out $(TEMP_DIR)/stockfish.profdata $(call link_scratch,$(TEMP_DIR)/stockfish)
 	@rm -f bench.txt *.gcda *.gcno ./syzygy/*.gcda ./nnue/*.gcda ./nnue/features/*.gcda *.s PGOBENCH.out
 	@rm -f stockfish.profdata *.profraw
 	@rm -f stockfish.*args*
@@ -1199,13 +1235,13 @@ profileclean:
 universalclean:
 # On Windows "ln -s" to a directory makes a native directory symlink that rm
 # cannot unlink; rmdir unlinks it without following it. No-op elsewhere.
-	@find "$(TEMP_DIR)" -type l -exec rmdir {} + 2>/dev/null || true
-	@rm -rf "$(TEMP_DIR)"
+	@find $(TEMP_DIR) -type l -exec rmdir {} + 2>/dev/null || true
+	@rm -rf $(TEMP_DIR)
 	@rm -f universal/network_dump.inc
 
 # evaluation network (nnue)
 net:
-	@"$(SHELL)" ../scripts/net.sh
+	@$(SHELL) ../scripts/net.sh
 
 format:
 	$(CLANG-FORMAT) -i $(SRCS) $(OTHER_SRCS) $(HEADERS) -style=file
@@ -1214,7 +1250,7 @@ format:
 ### Section 5. Private Targets
 ### ==========================================================================
 
-all: $(EXE)
+all: $(EXE) .depend
 
 config-sanity: net
 	@echo ""
@@ -1242,6 +1278,7 @@ config-sanity: net
 	echo "altivec: '$(altivec)'" && \
 	echo "vsx: '$(vsx)'" && \
 	echo "neon: '$(neon)'" && \
+	echo "mpi: '$(mpi)'" && \
 	echo "dotprod: '$(dotprod)'" && \
 	echo "arm_version: '$(arm_version)'" && \
 	echo "lsx: '$(lsx)'" && \
@@ -1287,130 +1324,14 @@ config-sanity: net
 	 test "$(comp)" = "clang" || test "$(comp)" = "armv7a-linux-androideabi16-clang" || \
 	 test "$(comp)" = "aarch64-linux-android21-clang")
 
-.DELETE_ON_ERROR:
+$(EXE): $(OBJS)
+	+$(CXX) -o $@ $(OBJS) $(LDFLAGS)
 
-pound     := \#
-backslash := $(strip \ )
-define newline
+%.o: %.cpp
+	$(strip $(CXX) $(CPPFLAGS) $(CXXFLAGS)) -c -o $@ $<
 
-
-endef
-
-# A *.cmd file is a small Makefile stub which keeps the (escaped) command that
-# is used to build the target (either *.o or stockfish executable).
-
-escape_cmd = \
-  $(subst $(newline),$$(newline),\
-  $(subst $(pound),$$(pound),\
-  $(subst $(backslash),$$(backslash),\
-  $(subst $$,$$$$,$(1)))))
-
-cmd_file = $(or $(and $(filter ./,$(dir $(1))),$(scratch_prefix)),$(dir $(1))).$(notdir $(1)).cmd
-cmd_record = $(call shell_quote,$(1)) $(call shell_quote,$(compiler_path)) $(call shell_quote,$(compiler_version))$(if $(2), $(call shell_quote,$(2)))
-check_force = $(if $(and $(wildcard $@),$(findstring $(1),$(saved_cmd_$@)),$(findstring $(saved_cmd_$@),$(1))),,FORCE)
-
-make_short_flags = $(filter-out -%,$(firstword $(MAKEFLAGS)))
-make_inspection = $(strip $(foreach mode,n q t,$(findstring $(mode),$(make_short_flags))))
-
-build_and_record = $(if $(findstring s,$(make_short_flags)),,printf '%s\n' $(call shell_quote,$(1)) &&) \
-	record=$(call shell_quote,$(call cmd_file,$@)) && \
-	{ [ -d "$${record%/*}" ] || mkdir -p "$${record%/*}"; } && \
-	rm -f "$$record" "$$record.tmp" && \
-	$(1) && \
-	$(if $(3),test -s "$$record.tmp" &&) \
-	printf '\n%s\n' $(call shell_quote,saved_cmd_$@ := $(call escape_cmd,$(call cmd_record,$(1),$(2)))) \
-	  $(if $(3),$(call shell_quote,$(call escape_cmd,$(3)):)) >> "$$record.tmp" && \
-	mv -f "$$record.tmp" "$$record"
-
-# Locate universal outputs before loading their command records.
-TEMP_DIR             := temp_builds
-scratch_prefix       := $(if $(filter true,$(UNIVERSAL_SLICE)),,$(TEMP_DIR)/)
-UNIVERSAL_EXE        := $(EXE)
-
-ifeq ($(UNIVERSAL_BUILD),true)
-  UNIVERSAL_SRC_DIR    := universal
-  NNUE_EMBED_OBJ       := $(TEMP_DIR)/nnue_embed.o
-  NET_SENTINEL          = $(TEMP_DIR)/.net-done-$(EMBED_DIR_SUPPORTED)
-
-  ifeq ($(arch),x86_64)
-    UNIVERSAL_ARCHES := x86-64 x86-64-sse41-popcnt x86-64-avx2 x86-64-bmi2 \
-                        x86-64-avxvnni x86-64-avx512 x86-64-vnni512 x86-64-avx512icl
-    UNIVERSAL_ENTRY_OBJ  := $(TEMP_DIR)/entry_x86.o
-    UNIVERSAL_ENTRY_SRC  := $(UNIVERSAL_SRC_DIR)/entry_x86.cpp
-    BASELINE_ARCH := x86-64
-  else ifeq ($(arch),riscv64)
-    UNIVERSAL_ARCHES := riscv64 riscv64-rva23
-    UNIVERSAL_ENTRY_OBJ  := $(TEMP_DIR)/entry_riscv64.o
-    UNIVERSAL_ENTRY_SRC  := $(UNIVERSAL_SRC_DIR)/entry_riscv64.cpp
-    BASELINE_ARCH := riscv64
-  else
-    UNIVERSAL_ARCHES := armv8 armv8-dotprod
-    UNIVERSAL_ENTRY_OBJ  := $(TEMP_DIR)/entry_arm64.o
-    UNIVERSAL_ENTRY_SRC  := $(UNIVERSAL_SRC_DIR)/entry_arm64.cpp
-    BASELINE_ARCH := armv8
-  endif
-
-# Baseline build must come first in the final link (Windows --allow-multiple-definition
-# uses the first copy of inline duplicates)
-ARCH_OBJS := $(TEMP_DIR)/$(BASELINE_ARCH)/stockfish.o \
-             $(patsubst %,$(TEMP_DIR)/%/stockfish.o,$(filter-out $(BASELINE_ARCH),$(UNIVERSAL_ARCHES)))
-endif
-
-record_goal := $(firstword $(filter-out help strip install net profileclean format config-sanity,$(or $(MAKECMDGOALS),$(.DEFAULT_GOAL))))
-ifneq (,$(filter-out clean objclean,$(record_goal)))
-  ifneq ($(ANALYZE_ONLY),yes)
-    tracked_targets := $(EXE) $(if $(filter true,$(UNIVERSAL_BUILD)),$(NNUE_EMBED_OBJ) $(UNIVERSAL_ENTRY_OBJ) $(ARCH_OBJS),$(OBJS)) $(filter %.o,$(MAKECMDGOALS))
-    -include $(foreach target,$(sort $(tracked_targets)),$(call cmd_file,$(target)))
-  endif
-endif
-
-.SECONDEXPANSION:
-
-link_scratch = $(addprefix $(1),.ltrans* .lto* .wpa* .res) $(dir $(1))-lstdc++.res
-
-ifeq ($(UNIVERSAL_BUILD),false)
-  link_cmd = $(CXX) -o $@ $(OBJS) $(LDFLAGS)$(if $(UNIVERSAL_SLICE_LDFLAGS), $(UNIVERSAL_SLICE_LDFLAGS))
-
-$(EXE): $(OBJS) $$(call check_force,$$(call cmd_record,$$(link_cmd)))
-  ifeq (,$(make_inspection))
-	+@$(call build_and_record,$(link_cmd))
-  else
-	@$(call build_and_record,$(link_cmd))
-  endif
-  ifeq ($(comp):$(filter true,$(UNIVERSAL_SLICE)),mingw:)
-# Move scratch only after linking; universal slices still consume the saved LTO object.
-	@for artifact in $(call link_scratch,$(basename $@)); do \
-	  if [ -f "$$artifact" ]; then mv -f "$$artifact" "$(TEMP_DIR)/" || exit 1; fi; \
-	done
-  endif
-endif
-
-$(TEMP_DIR):
-	@mkdir -p $@
-
-source_file = $(or $(firstword $(wildcard $*.cpp $(addsuffix /$*.cpp,$(SOURCE_DIRS)))),$*.cpp)
-compile_cmd = $(strip $(CXX) $(CPPFLAGS) $(CXXFLAGS) $(git_metadata)) $(1) -c -o $@ $(source_file)
-
-misc.o: git_metadata := $(if $(GIT_SHA),-DGIT_SHA=$(GIT_SHA)) $(if $(GIT_DATE),-DGIT_DATE=$(GIT_DATE)) $(if $(GIT_DIFFINDEX),-DGIT_DIFFINDEX=$(GIT_DIFFINDEX))
-misc.o: compile_date := $(COMPILER_DATE)
-
-ifeq ($(ANALYZE_ONLY),yes)
-%.o: $$(source_file) FORCE
-	$(call compile_cmd)
-else
-  compile_with_deps = $(call compile_cmd,-MMD -MP -MF "$(call cmd_file,$@).tmp" -MQ "$@")
-%.o: $$(source_file) $$(call check_force,$$(call cmd_record,$$(compile_with_deps),$$(compile_date)))
-	@$(call build_and_record,$(compile_with_deps),$(compile_date),$(source_file))
-endif
-
-ifeq ($(UNIVERSAL_BUILD),false)
-  ifneq ($(UNIVERSAL_SLICE),true)
-    network_file = $(if $(filter -DNNUE_EMBEDDING_OFF -DNNUE_EMBEDDING_OFF=%,$(CPPFLAGS) $(CXXFLAGS)),,$(shell sed -n 's/^$(pound)define EvalFileDefaultName "\(nn-[0-9a-f]*\.nnue\)".*/\1/p' evaluate.h))
-network.o nnue/network.o: $$(wildcard $$(network_file))
-  endif
-endif
-
-clang-profile-use icx-profile-use: | $(patsubst %/,%,$(scratch_prefix))
+misc.o: misc.cpp $(BUILD_SHA_FILE) $(BUILD_DATE_FILE) $(BUILD_DIFFINDEX_FILE)
+	$(strip $(CXX) $(CPPFLAGS) $(CXXFLAGS) $(if $(GIT_SHA),-DGIT_SHA=$(GIT_SHA)) $(if $(GIT_DATE),-DGIT_DATE=$(GIT_DATE))) $(if $(GIT_DIFFINDEX),-DGIT_DIFFINDEX=$(GIT_DIFFINDEX)) -c -o $@ $<
 
 clang-profile-make:
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) \
@@ -1419,9 +1340,9 @@ clang-profile-make:
 	all
 
 clang-profile-use:
-	$(XCRUN) $(LLVM_PROFDATA) merge -output="$(scratch_prefix)stockfish.profdata" *.profraw
+	$(XCRUN) $(LLVM_PROFDATA) merge -output=stockfish.profdata *.profraw
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) \
-	EXTRACXXFLAGS='-fprofile-use=$(scratch_prefix)stockfish.profdata' \
+	EXTRACXXFLAGS='-fprofile-use=stockfish.profdata' \
 	EXTRALDFLAGS='-fprofile-use ' \
 	all
 
@@ -1447,11 +1368,20 @@ icx-profile-make:
 	all
 
 icx-profile-use:
-	$(XCRUN) $(LLVM_PROFDATA) merge -output="$(scratch_prefix)stockfish.profdata" *.profraw
+	$(XCRUN) $(LLVM_PROFDATA) merge -output=stockfish.profdata *.profraw
 	$(MAKE) ARCH=$(ARCH) COMP=$(COMP) \
-	EXTRACXXFLAGS='-fprofile-instr-use=$(scratch_prefix)stockfish.profdata' \
+	EXTRACXXFLAGS='-fprofile-instr-use=stockfish.profdata' \
 	EXTRALDFLAGS='-fprofile-use ' \
 	all
+
+.depend: $(SRCS)
+	-@$(CXX) $(DEPENDFLAGS) -MM $(SRCS) > $@ 2> /dev/null
+
+ifeq (, $(filter $(MAKECMDGOALS), help strip install clean net objclean profileclean format config-sanity))
+ifeq ($(UNIVERSAL_BUILD),false)
+-include .depend
+endif
+endif
 
 ### ==========================================================================
 ### Section 6. Universal binary driver
@@ -1462,10 +1392,40 @@ icx-profile-use:
 #   make -j ARCH=x86-64-universal profile-build  # PGO (use RUN_PREFIX for intel SDE)
 #   make -j ARCH=arm64-universal build
 
+TEMP_DIR             := $(CURDIR)/temp_builds
+UNIVERSAL_EXE        := $(CURDIR)/$(EXE)
+
 ifeq ($(UNIVERSAL_BUILD),true)
+
+UNIVERSAL_SRC_DIR    := $(CURDIR)/universal
+NNUE_EMBED_OBJ       := $(TEMP_DIR)/nnue_embed.o
+NET_SENTINEL         := $(TEMP_DIR)/.net-done
+
+ifeq ($(arch),x86_64)
+  UNIVERSAL_ARCHES := x86-64 x86-64-sse41-popcnt x86-64-avx2 x86-64-bmi2 \
+                      x86-64-avxvnni x86-64-avx512 x86-64-vnni512 x86-64-avx512icl
+  UNIVERSAL_ENTRY_OBJ  := $(TEMP_DIR)/entry_x86.o
+  UNIVERSAL_ENTRY_SRC  := $(UNIVERSAL_SRC_DIR)/entry_x86.cpp
+  BASELINE_ARCH := x86-64
+else ifeq ($(arch),riscv64)
+  UNIVERSAL_ARCHES := riscv64 riscv64-rva23
+  UNIVERSAL_ENTRY_OBJ  := $(TEMP_DIR)/entry_riscv64.o
+  UNIVERSAL_ENTRY_SRC  := $(UNIVERSAL_SRC_DIR)/entry_riscv64.cpp
+  BASELINE_ARCH := riscv64
+else
+  UNIVERSAL_ARCHES := armv8 armv8-dotprod
+  UNIVERSAL_ENTRY_OBJ  := $(TEMP_DIR)/entry_arm64.o
+  UNIVERSAL_ENTRY_SRC  := $(UNIVERSAL_SRC_DIR)/entry_arm64.cpp
+  BASELINE_ARCH := armv8
+endif
 
 # Top-level tracked items in src/ (directories and files)
 TRACKED_TOP := $(sort $(foreach f,$(SRCS) $(HEADERS) Makefile incbin,$(firstword $(subst /, ,$(f)))))
+
+# Baseline build must come first in the final link (Windows --allow-multiple-definition
+# uses the first copy of inline duplicates)
+ARCH_OBJS := $(TEMP_DIR)/$(BASELINE_ARCH)/stockfish.o \
+             $(patsubst %,$(TEMP_DIR)/%/stockfish.o,$(filter-out $(BASELINE_ARCH),$(UNIVERSAL_ARCHES)))
 
 UNIVERSAL_FINAL_FLAGS := -fno-exceptions -Os \
 			 -Wno-c++26-extensions -Wno-c23-extensions # suppress #embed warnings
@@ -1477,12 +1437,12 @@ else ifeq ($(TARGET_KERNEL),Linux)
   ifeq ($(COMP),ndk)
     UNIVERSAL_FINAL_FLAGS += -static
   else
-    UNIVERSAL_FINAL_FLAGS += -lpthread
+    UNIVERSAL_FINAL_FLAGS += -lrt -lpthread
   endif
 else    # windows
   UNIVERSAL_FINAL_FLAGS += -Wl,--allow-multiple-definition -static
   ifeq ($(COMP),clang)
-    UNIVERSAL_FINAL_FLAGS += -lpthread -fuse-ld=lld
+    UNIVERSAL_FINAL_FLAGS += -lpthread
   endif
 endif
 
@@ -1496,19 +1456,18 @@ arch-mangled    = _ZN$(shell printf %s '$(call arch-namespace,$(1))' | wc -c | t
 arch-mac-section = _i_$(subst -,_,$(patsubst x86-64,,$(patsubst x86-64-%,%,$(1))))
 
 ifeq ($(TARGET_KERNEL),Darwin)
-  arch-ldflags = -Wl,-alias,_$(call arch-mangled,$(1)),_main
+  arch-defmain = -Wl,-alias,_$(call arch-mangled,$(1)),_main
 # lld-link, used on Windows+clang, doesn't accept --defsym, so
 # we define main directly in main.cpp instead and delete it later.
 else ifeq ($(target_windows)+$(COMP),yes+clang)
-  SLICE_MAIN_SHIM := -DUNIVERSAL_NEEDS_MAIN_SHIM
+  arch-defmain = -DUNIVERSAL_NEEDS_MAIN_SHIM
 else
-  arch-ldflags = -Wl,--defsym=main=$(call arch-mangled,$(1))
+  arch-defmain = -Wl,--defsym=main=$(call arch-mangled,$(1))
 endif
 
 EMBED_DIR_SUPPORTED := $(shell echo 'int main(){}' | $(CXX) -x c++ --embed-dir=. -o /dev/null -c - 2>/dev/null && echo 1 || echo 0)
 ifeq ($(EMBED_DIR_SUPPORTED),1)
-  EMBED_DIR = --embed-dir=.
-  ARCH_EMBED_DIR = --embed-dir=../..
+  EMBED_DIR = --embed-dir=$(CURDIR)
 endif
 
 # macos-lipo sets MACOS_X86_SLICE=1 when building the x86-64 slice so that the
@@ -1518,12 +1477,12 @@ ifeq ($(MACOS_X86_SLICE),1)
   SLICE_DEF := -DUNIVERSAL_BINARY_MACOS_X86_SLICE
 endif
 
-arch-cxxflags   = $(ARCH_EMBED_DIR) -DStockfish=$(call arch-namespace,$(1)) -DUNIVERSAL_BINARY $(SLICE_DEF) \
-                  $(SLICE_MAIN_SHIM) -Wno-c++26-extensions -Wno-c23-extensions
+arch-cxxflags   = $(EMBED_DIR) -DStockfish=$(call arch-namespace,$(1)) -DUNIVERSAL_BINARY $(SLICE_DEF) \
+                  $(call arch-defmain,$(1)) -Wno-c++26-extensions -Wno-c23-extensions
 
 UOBJ_TGT ?= universal-object-pgo
 ifeq ($(COMP),clang)
-	OBJCOPY ?= $(or $(wildcard $(dir $(compiler_path))llvm-objcopy),llvm-objcopy)
+	OBJCOPY ?= llvm-objcopy
 else
 	OBJCOPY ?= objcopy
 endif
@@ -1534,74 +1493,57 @@ build:         $(UNIVERSAL_EXE)
 profile-build: UOBJ_TGT := universal-object-pgo
 profile-build: $(UNIVERSAL_EXE)
 
+$(TEMP_DIR):
+	@mkdir -p $@
+
 # Download nnue files once in src/ (reused by every sub-arch via --embed-dir).
 $(NET_SENTINEL): | $(TEMP_DIR)
-	@cd "$(CURDIR)" && "$(SHELL)" ../scripts/net.sh $(EMBED_DIR_SUPPORTED)
+	@cd $(CURDIR) && $(SHELL) ../scripts/net.sh $(EMBED_DIR_SUPPORTED)
 	@touch $@
 
-embed_cmd = $(CXX) -O2 -std=c++20 -Wno-c++26-extensions $(SLICE_DEF) $(mac_target_flags) $(EXTRACXXFLAGS) $(EMBED_DIR) -c $(UNIVERSAL_SRC_DIR)/nnue_embed.cpp -o $@
-$(NNUE_EMBED_OBJ): $(UNIVERSAL_SRC_DIR)/nnue_embed.cpp $(NET_SENTINEL) $$(call check_force,$$(call cmd_record,$$(embed_cmd))) | $(TEMP_DIR)
-	@$(call build_and_record,$(embed_cmd))
+$(NNUE_EMBED_OBJ): $(UNIVERSAL_SRC_DIR)/nnue_embed.cpp $(NET_SENTINEL) | $(TEMP_DIR)
+	$(CXX) -O2 -std=c++20 -Wno-c++26-extensions $(SLICE_DEF) $(mac_target_flags) $(EXTRACXXFLAGS) $(EMBED_DIR) -c $< -o $@
 
-entry_cmd = $(CXX) -O2 -std=c++20 $(mac_target_flags) $(EXTRACXXFLAGS) -c $(UNIVERSAL_ENTRY_SRC) -o $@
-$(UNIVERSAL_ENTRY_OBJ): $(UNIVERSAL_ENTRY_SRC) $$(call check_force,$$(call cmd_record,$$(entry_cmd))) | $(TEMP_DIR)
-	@$(call build_and_record,$(entry_cmd))
+$(UNIVERSAL_ENTRY_OBJ): $(UNIVERSAL_ENTRY_SRC) | $(TEMP_DIR)
+	$(CXX) -O2 -std=c++20 $(mac_target_flags) $(EXTRACXXFLAGS) -c $< -o $@
 
 # Symlink tracked top-level items from src/ into temp_builds/<arch>/.
-slice_links = $(addprefix $(@D)/,$(TRACKED_TOP))
-missing_slice_links = $(filter-out $(wildcard $(slice_links)),$(slice_links))
-$(TEMP_DIR)/%/.setup: Makefile $$(if $$(missing_slice_links),FORCE) | $(TEMP_DIR)
-	@if [ -d "$(@D)" ]; then \
-		find "$(@D)" -type l -exec rmdir {} + 2>/dev/null || true; \
-		rm -rf "$(@D)"; \
-	fi
-	@mkdir -p "$(@D)"
-	@set -e; $(foreach f,$(TRACKED_TOP),ln -s "../../$(f)" "$(@D)/$(f)";)
-	@touch "$@"
+$(TEMP_DIR)/%/.setup: | $(TEMP_DIR)
+	@rm -rf $(TEMP_DIR)/$*
+	@mkdir -p $(TEMP_DIR)/$*
+	@$(foreach f,$(TRACKED_TOP),ln -s $(CURDIR)/$(f) $(TEMP_DIR)/$*/$(f);)
+	@touch $@
 
 # Per-arch stockfish.o
 .SECONDARY: $(patsubst %,$(TEMP_DIR)/%/.setup,$(UNIVERSAL_ARCHES))
 
-slice_cmd = ENV_CXXFLAGS=$(call shell_quote,$(ENV_CXXFLAGS) $(call arch-cxxflags,$*)) \
-	$(MAKE) -C "$(TEMP_DIR)/$*" $(UOBJ_TGT) \
-	    ARCH=$* CXX=$(call shell_quote,$(CXX)) COMP=$(COMP) UNIVERSAL_SLICE=true \
-	    NNUE_EMBED_OBJ=../nnue_embed.o \
-	    UNIVERSAL_SLICE_LDFLAGS=$(call shell_quote,$(call arch-ldflags,$*))
-slice_inputs = $(MAKEOVERRIDES) \
-	$(call shell_quote,$(CPPFLAGS)) $(call shell_quote,$(EXTRACXXFLAGS)) \
-	$(call shell_quote,$(ENV_LDFLAGS)) $(call shell_quote,$(EXTRALDFLAGS)) \
-	$(call shell_quote,$(RUN_PREFIX))
-
+$(TEMP_DIR)/%/stockfish.o: $(TEMP_DIR)/%/.setup $(NNUE_EMBED_OBJ) $(NET_SENTINEL)
+	+ENV_CXXFLAGS='$(ENV_CXXFLAGS) $(call arch-cxxflags,$*)' \
+	    $(MAKE) -C $(TEMP_DIR)/$* $(UOBJ_TGT) \
+	        ARCH=$* CXX=$(CXX) COMP=$(COMP) \
+	        NNUE_EMBED_OBJ=$(NNUE_EMBED_OBJ)
 ifeq ($(TARGET_KERNEL),Darwin)
 # Rename the initializer section
-  slice_postprocess = ld -r -rename_section __DATA __mod_init_func __DATA $(call arch-mac-section,$*) $@ -o $@.tmp && \
-                      mv $@.tmp $@
+	ld -r -rename_section __DATA __mod_init_func __DATA $(call arch-mac-section,$*) $@ -o $@.tmp
+	mv $@.tmp $@
 else
 # Drop COMDAT groups; clang LTO leaves them around internalized LOCAL
 # template instantiations which causes problems at the final link
-  slice_postprocess = $(OBJCOPY) -R .group $@ && $(slice_fixup_init)
-  ifeq ($(use_lto_emit_asm),yes)
+	$(OBJCOPY) -R .group $@
+ifeq ($(use_lto_emit_asm),yes)
 # Delete per-arch main shim
-    slice_fixup_init = $(OBJCOPY) -N main $@
-  else
-# Rename .init_array (Linux) or .ctors (Windows) and make the array inert
-    slice_fixup_init = $(OBJCOPY) --rename-section .init_array=$(call arch-suffix,$*)_init $@ && \
-                       $(OBJCOPY) --rename-section .ctors=$(call arch-suffix,$*)_init $@ && \
-                       $(OBJCOPY) --set-section-flags $(call arch-suffix,$*)_init=alloc,data $@
-  endif
-endif
-
-slice_build = $(slice_cmd) && $(slice_postprocess)
-$(TEMP_DIR)/%/stockfish.o: $(TEMP_DIR)/%/.setup $(NNUE_EMBED_OBJ) $(NET_SENTINEL) Makefile $$(call check_force,$$(call cmd_record,$$(slice_build),$$(slice_inputs)))
-ifeq (,$(make_inspection))
-	+@$(call build_and_record,$(slice_build),$(slice_inputs))
+	$(OBJCOPY) -N main $@
 else
-	+$(slice_cmd)
-	$(slice_postprocess)
+# Rename .init_array (Linux) or .ctors (Windows) so we can manually invoke them
+	$(OBJCOPY) --rename-section .init_array=$(call arch-suffix,$*)_init $@
+	$(OBJCOPY) --rename-section .ctors=$(call arch-suffix,$*)_init $@
+# Make the array inert
+	$(OBJCOPY) --set-section-flags $(call arch-suffix,$*)_init=alloc,data $@
+endif
 endif
 
-universal_link_cmd = $(CXX) -o $@ $(UNIVERSAL_ENTRY_OBJ) $(NNUE_EMBED_OBJ) $(ARCH_OBJS) $(UNIVERSAL_FINAL_FLAGS) $(EXTRALDFLAGS)
-$(UNIVERSAL_EXE): $(UNIVERSAL_ENTRY_OBJ) $(NNUE_EMBED_OBJ) $(ARCH_OBJS) $$(call check_force,$$(call cmd_record,$$(universal_link_cmd)))
-	@$(call build_and_record,$(universal_link_cmd)) && echo "Universal binary built: $@"
+$(UNIVERSAL_EXE): $(UNIVERSAL_ENTRY_OBJ) $(NNUE_EMBED_OBJ) $(ARCH_OBJS)
+	$(CXX) -o $@ $(UNIVERSAL_ENTRY_OBJ) $(NNUE_EMBED_OBJ) $(ARCH_OBJS) $(UNIVERSAL_FINAL_FLAGS) $(EXTRALDFLAGS)
+	@echo "Universal binary built: $@"
 
 endif  # UNIVERSAL_BUILD

@@ -27,7 +27,12 @@
 
 namespace Stockfish {
 
+namespace Distributed {
+void init();
+}
+
 class ThreadPool;
+struct TTEntry;
 struct Cluster;
 
 // There is only one global hash table for the engine and all its threads.
@@ -50,7 +55,12 @@ struct TTData {
     Bound bound;
     bool  is_pv;
 
+#ifdef USE_MPI
+    // We need this for TTCache to be constructible.
+    TTData() = default;
+#else
     TTData() = delete;
+#endif
 
     // clang-format off
     TTData(Move m, Value v, Value ev, Depth d, Bound b, bool pv) :
@@ -59,7 +69,7 @@ struct TTData {
         eval(ev),
         depth(d),
         bound(b),
-        is_pv(pv) {}
+        is_pv(pv) {};
     // clang-format on
 };
 
@@ -74,22 +84,22 @@ struct TTWriter {
 
    private:
     friend class TranspositionTable;
-    Cluster* cluster;
-    int      index;
-    TTWriter(Cluster* cl, int idx);
+    friend void Distributed::init();
+
+    TTEntry* entry;
+    TTWriter(TTEntry* tte);
 };
 
 
 class TranspositionTable {
+
+    friend void Distributed::init();
 
    public:
     ~TranspositionTable() { aligned_large_pages_free(table); }
 
     // Set TT size in MiB
     void resize(usize mbSize, ThreadPool& threads);
-
-    // returns TT size in MiB
-    usize size();
 
     // Re-initialize memory, multithreaded
     void clear(ThreadPool& threads);
@@ -112,7 +122,7 @@ class TranspositionTable {
     std::tuple<bool, TTData, TTWriter> probe(const Key key) const;
 
     // The hash function; its only external use is memory prefetching
-    Cluster* get_cluster(const Key key) const;
+    TTEntry* first_entry(const Key key) const;
 
    private:
     friend struct TTEntry;

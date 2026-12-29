@@ -32,7 +32,8 @@ enum GenType {
     CAPTURES,
     QUIETS,
     EVASIONS,
-    ALL
+    NON_EVASIONS,
+    LEGAL
 };
 
 struct ExtMove: public Move {

@@ -27,8 +27,10 @@
 #include <vector>
 
 #include "memory.h"
+#include "movepick.h"
 #include "misc.h"
 #include "numa.h"
+#include "position.h"
 #include "search.h"
 #include "thread_native.h"
 
@@ -36,7 +38,6 @@ namespace Stockfish {
 
 
 class OptionsMap;
-class Position;
 using Value = int;
 
 // Sometimes we don't want to actually bind the threads, but the recipient still
@@ -73,7 +74,7 @@ class OptionalThreadToNumaNodeBinder {
 class Thread {
    public:
     Thread(Search::SharedState&,
-           std::unique_ptr<Search::SearchManager>,
+           std::unique_ptr<Search::ISearchManager>,
            usize,
            usize,
            usize,
@@ -101,7 +102,7 @@ class Thread {
    private:
     std::mutex                mutex;
     std::condition_variable   cv;
-    usize                     idx, idxInNuma, totalNuma;
+    usize                     idx, idxInNuma, totalNuma, nthreads;
     bool                      exit = false, searching = true;  // Set before starting std::thread
     NativeThread              stdThread;
     NumaReplicatedAccessToken numaAccessToken;
@@ -131,19 +132,19 @@ class ThreadPool {
     ThreadPool& operator=(const ThreadPool&) = delete;
     ThreadPool& operator=(ThreadPool&&)      = delete;
 
-    void  start_thinking(const OptionsMap&, Position&, Search::LimitsType);
+    void  start_thinking(const OptionsMap&, Position&, StateListPtr&, Search::LimitsType);
     void  run_on_thread(usize threadId, std::function<void()> f);
     void  wait_on_thread(usize threadId);
     usize num_threads() const;
     void  clear();
-    void  set(const NumaConfig& numaConfig,
-              Search::SharedState,
-              const Search::SearchManager::UpdateContext&);
+    void
+    set(const NumaConfig& numaConfig, Search::SharedState, Search::SearchManager::UpdateContext&);
 
     Search::SearchManager* main_manager();
     Thread*                main_thread() const { return threads.front().get(); }
     u64                    nodes_searched() const;
     u64                    tb_hits() const;
+    u64                    TT_saves() const;
     Thread*                get_best_thread() const;
     void                   start_searching();
     void                   wait_for_search_finished() const;
@@ -164,6 +165,7 @@ class ThreadPool {
     auto empty() const noexcept { return threads.empty(); }
 
    private:
+    StateListPtr                         setupStates;
     std::vector<std::unique_ptr<Thread>> threads;
     std::vector<NumaIndex>               boundThreadToNumaNode;
 

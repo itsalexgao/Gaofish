@@ -28,7 +28,6 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -38,16 +37,17 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#include <array>
 
 #include "../attacks.h"
 #include "../bitboard.h"
+#include "../cluster.h"
 #include "../misc.h"
 #include "../movegen.h"
 #include "../position.h"
 #include "../search.h"
 #include "../types.h"
 #include "../ucioption.h"
-#include "../zobrist.h"
 
 #ifndef _WIN32
     #include <fcntl.h>
@@ -144,7 +144,8 @@ int LeadPawnsSize[6][4];        // [leadPawnsCnt][FILE_A..FILE_D]
 bool pawns_comp(Square i, Square j) { return MapPawns[i] < MapPawns[j]; }
 int  off_A1H8(Square sq) { return int(rank_of(sq)) - file_of(sq); }
 
-constexpr Value WDL_to_value[] = {-VALUE_TB, VALUE_DRAW - 2, VALUE_DRAW, VALUE_DRAW + 2, VALUE_TB};
+constexpr Value WDL_to_value[] = {-VALUE_MATE + MAX_PLY + 1, VALUE_DRAW - 2, VALUE_DRAW,
+                                  VALUE_DRAW + 2, VALUE_MATE - MAX_PLY - 1};
 
 template<typename T, int Half = sizeof(T) / 2, int End = sizeof(T) - 1>
 inline void swap_endian(T& x) {
@@ -429,9 +430,10 @@ template<>
 TBTable<WDL>::TBTable(const std::string& code) :
     TBTable() {
 
-    std::unique_ptr<Position> pos = std::make_unique<Position>();
+    StateInfo st;
+    Position  pos;
 
-    auto err = pos->set(code, WHITE);
+    auto err = pos.set(code, WHITE, &st);
     // IMPORTANT: We cannot assert here because it WILL produce validation errors
     // on some TB7 and higher positions due to the black king being attacked
     // while white is to move. This is not fixable without significant changes.
@@ -440,25 +442,25 @@ TBTable<WDL>::TBTable(const std::string& code) :
     // done after the position is fully set up, so it's fine for now.
     // assert(!err.has_value());
     (void) err;
-    key        = pos->material_key();
-    pieceCount = pos->count<ALL_PIECES>();
-    hasPawns   = pos->pieces(PAWN);
+    key        = pos.material_key();
+    pieceCount = pos.count<ALL_PIECES>();
+    hasPawns   = pos.pieces(PAWN);
 
     hasUniquePieces = false;
     for (Color c : {WHITE, BLACK})
         for (PieceType pt = PAWN; pt < KING; ++pt)
-            if (popcount(pos->pieces(c, pt)) == 1)
+            if (popcount(pos.pieces(c, pt)) == 1)
                 hasUniquePieces = true;
 
     // Set the leading color. In case both sides have pawns the leading color
     // is the side with fewer pawns because this leads to better compression.
-    bool c = !pos->count<PAWN>(BLACK)
-          || (pos->count<PAWN>(WHITE) && pos->count<PAWN>(BLACK) >= pos->count<PAWN>(WHITE));
+    bool c = !pos.count<PAWN>(BLACK)
+          || (pos.count<PAWN>(WHITE) && pos.count<PAWN>(BLACK) >= pos.count<PAWN>(WHITE));
 
-    pawnCount[0] = pos->count<PAWN>(c ? WHITE : BLACK);
-    pawnCount[1] = pos->count<PAWN>(c ? BLACK : WHITE);
+    pawnCount[0] = pos.count<PAWN>(c ? WHITE : BLACK);
+    pawnCount[1] = pos.count<PAWN>(c ? BLACK : WHITE);
 
-    err = pos->set(code, BLACK);
+    err = pos.set(code, BLACK, &st);
     // IMPORTANT: We cannot assert here because it WILL produce validation errors
     // on some TB7 and higher positions due to the black king being attacked
     // while white is to move. This is not fixable without significant changes.
@@ -467,7 +469,7 @@ TBTable<WDL>::TBTable(const std::string& code) :
     // done after the position is fully set up, so it's fine for now.
     // assert(!err.has_value());
     (void) err;
-    key2 = pos->material_key();
+    key2 = pos.material_key();
 }
 
 template<>
@@ -503,15 +505,6 @@ class TBTables {
     static constexpr int Size     = 1 << 12;  // 4K table, indexed by key's 12 lsb
     static constexpr int Overflow = 1;  // Number of elements allowed to map to the last bucket
 
-    static constexpr auto MaxMaterialKeys = [] {
-        constexpr int Types = COLOR_NB * (KING - PAWN);
-        usize         comb  = 1;
-        for (int i = 1; i <= TBPIECES - 2; ++i)
-            comb = comb * (Types + TBPIECES - 2 - i + 1) / i;
-        return comb - 1;
-    }();
-    static_assert(MaxMaterialKeys < Size, "Syzygy index must have at least one empty bucket");
-
     Entry hashTable[Size + Overflow];
 
     std::deque<TBTable<WDL>> wdlTable;
@@ -519,44 +512,8 @@ class TBTables {
     usize                    foundDTZFiles = 0;
     usize                    foundWDLFiles = 0;
 
-    static constexpr u32 home_bucket(Key key) { return u32(key >> 1) & (Size - 1); }
-
-    static constexpr bool material_keys_fit() {
-        u32           buckets[Size]{};
-        constexpr Key Kings = Zobrist::material(W_KING, 0) ^ Zobrist::material(B_KING, 0);
-
-        auto count_keys = [&](auto&& self, Key key, int remaining, int type, int count) -> void {
-            if (remaining < TBPIECES - 2)
-                ++buckets[home_bucket(key)];
-            if (remaining == 0)
-                return;
-
-            constexpr int TypesPerColor = KING - PAWN;
-            for (int next = type; next < COLOR_NB * TypesPerColor; ++next)
-            {
-                Color c        = Color(next / TypesPerColor);
-                Piece piece    = make_piece(c, PieceType(PAWN + next % TypesPerColor));
-                int   previous = next == type ? count : 0;
-                self(self, key ^ Zobrist::material(piece, previous), remaining - 1, next,
-                     previous + 1);
-            }
-        };
-        count_keys(count_keys, Kings, TBPIECES - 2, 0, 0);
-
-        u32 carry = 0;
-        for (u32 count : buckets)
-        {
-            carry += count;
-            if (carry != 0)
-                --carry;
-        }
-        return carry == 0;
-    }
-
     void insert(Key key, TBTable<WDL>* wdl, TBTable<DTZ>* dtz) {
-        static_assert(material_keys_fit(), "Syzygy material keys overflow the forward scan");
-
-        u32   homeBucket = home_bucket(key);
+        u32   homeBucket = u32(key) & (Size - 1);
         Entry entry{key, wdl, dtz};
 
         // Ensure last element is empty to avoid overflow when looking up
@@ -571,7 +528,7 @@ class TBTables {
 
             // Robin Hood hashing: If we've probed for longer than this element,
             // insert here and search for a new spot for the other element instead.
-            u32 otherHomeBucket = home_bucket(otherKey);
+            u32 otherHomeBucket = u32(otherKey) & (Size - 1);
             if (otherHomeBucket > homeBucket)
             {
                 std::swap(entry, hashTable[bucket]);
@@ -586,7 +543,7 @@ class TBTables {
    public:
     template<TBType Type>
     TBTable<Type>* get(Key key) {
-        for (const Entry* entry = &hashTable[home_bucket(key)];; ++entry)
+        for (const Entry* entry = &hashTable[u32(key) & (Size - 1)];; ++entry)
         {
             if (entry->key == key || !entry->get<Type>())
                 return entry->get<Type>();
@@ -602,8 +559,9 @@ class TBTables {
     }
 
     void info() const {
-        sync_cout << "info string Found " << foundWDLFiles << " WDL and " << foundDTZFiles
-                  << " DTZ tablebase files (up to " << MaxCardinality << "-man)." << sync_endl;
+        if (Distributed::is_root())
+            sync_cout << "info string Found " << foundWDLFiles << " WDL and " << foundDTZFiles
+                      << " DTZ tablebase files (up to " << MaxCardinality << "-man)." << sync_endl;
     }
 
     void add(const std::vector<PieceType>& pieces);
@@ -1252,7 +1210,7 @@ u8* set_sizes(PairsData* d, u8* data, const u8* end) {
     const usize symlenSize = number<u16, LittleEndian>(data);
     data += sizeof(u16);
 
-    if (symlenSize > SymCount || !fits(data, symlenSize, sizeof(LR), end))
+    if (!fits(data, symlenSize, sizeof(LR), end))
         return nullptr;
 
     d->btreeBuf.assign(SymCount, LR{{0x00, 0xF0, 0xFF}});
@@ -1499,9 +1457,10 @@ Ret probe_table(const Position& pos, ProbeState* result, WDLScore wdl = WDLDraw)
 template<bool CheckZeroingMoves>
 WDLScore search(Position& pos, ProbeState* result) {
 
-    WDLScore value, bestValue = WDLLoss;
+    WDLScore  value, bestValue = WDLLoss;
+    StateInfo st;
 
-    auto  moveList   = MoveList<ALL>(pos);
+    auto  moveList   = MoveList<LEGAL>(pos);
     usize totalCount = moveList.size(), moveCount = 0;
 
     for (const Move move : moveList)
@@ -1511,7 +1470,7 @@ WDLScore search(Position& pos, ProbeState* result) {
 
         moveCount++;
 
-        pos.do_move(move);
+        pos.do_move(move, st);
         value = -search<false>(pos, result);
         pos.undo_move(move);
 
@@ -1615,7 +1574,7 @@ void Tablebases::init(const std::string& paths) {
             if (MapA1D1D4[s1] == idx && (idx || s1 == SQ_B1))  // SQ_B1 is mapped to 0
             {
                 for (Square s2 = SQ_A1; s2 <= SQ_H8; ++s2)
-                    if ((Attacks::attacks_bb(KING, s1) | s1) & s2)
+                    if ((Attacks::PseudoAttacks[KING][s1] | s1) & s2)
                         continue;  // Illegal position
 
                     else if (!off_A1H8(s1) && off_A1H8(s2) > 0)
@@ -1788,13 +1747,14 @@ int Tablebases::probe_dtz(Position& pos, ProbeState* result) {
 
     // DTZ stores results for the other side, so we need to do a 1-ply search and
     // find the winning move that minimizes DTZ.
-    int minDTZ = 0xFFFF;
+    StateInfo st;
+    int       minDTZ = 0xFFFF;
 
-    for (const Move move : MoveList<ALL>(pos))
+    for (const Move move : MoveList<LEGAL>(pos))
     {
         bool zeroing = pos.capture(move) || type_of(pos.moved_piece(move)) == PAWN;
 
-        pos.do_move(move);
+        pos.do_move(move, st);
 
         // For zeroing moves we want the dtz of the move _before_ doing it,
         // otherwise we will get the dtz of the next move sequence. Search the
@@ -1803,7 +1763,7 @@ int Tablebases::probe_dtz(Position& pos, ProbeState* result) {
         dtz = zeroing ? -dtz_before_zeroing(search<false>(pos, result)) : -probe_dtz(pos, result);
 
         // If the move mates, force minDTZ to 1
-        if (dtz == 1 && pos.checkers() && MoveList<ALL>(pos).size() == 0)
+        if (dtz == 1 && pos.checkers() && MoveList<LEGAL>(pos).size() == 0)
             minDTZ = 1;
 
         // Convert result from 1-ply search. Zeroing moves are already accounted
@@ -1836,6 +1796,7 @@ bool Tablebases::root_probe(Position&                    pos,
                             const std::function<bool()>& time_abort) {
 
     ProbeState result = OK;
+    StateInfo  st;
 
     // Obtain 50-move counter for the root position
     int cnt50 = pos.rule50_count();
@@ -1848,7 +1809,7 @@ bool Tablebases::root_probe(Position&                    pos,
     // Probe and rank each move
     for (auto& m : rootMoves)
     {
-        pos.do_move(m.pv[0]);
+        pos.do_move(m.pv[0], st);
 
         // Calculate dtz for the current move counting from the root position
         if (pos.rule50_count() == 0)
@@ -1872,7 +1833,7 @@ bool Tablebases::root_probe(Position&                    pos,
         }
 
         // Make sure that a mating move is assigned a dtz value of 1
-        if (pos.checkers() && dtz == 2 && MoveList<ALL>(pos).size() == 0)
+        if (pos.checkers() && dtz == 2 && MoveList<LEGAL>(pos).size() == 0)
             dtz = 1;
 
         pos.undo_move(m.pv[0]);
@@ -1892,12 +1853,12 @@ bool Tablebases::root_probe(Position&                    pos,
         // Determine the score to be displayed for this move. Assign at least
         // 1 cp to cursed wins and let it grow to 49 cp as the positions gets
         // closer to a real win.
-        m.tbScore = r >= bound ? VALUE_TB
+        m.tbScore = r >= bound ? VALUE_MATE - MAX_PLY - 1
                   : r > 0  ? Value((std::max(3, r - (MAX_DTZ / 2 - 200)) * int(PawnValue)) / 200)
                   : r == 0 ? VALUE_DRAW
                   : r > -bound
                     ? Value((std::min(-3, r + (MAX_DTZ / 2 - 200)) * int(PawnValue)) / 200)
-                    : -VALUE_TB;
+                    : -VALUE_MATE + MAX_PLY + 1;
     }
 
     return true;
@@ -1913,15 +1874,16 @@ bool Tablebases::root_probe_wdl(Position& pos, Search::RootMoves& rootMoves, boo
     static const int WDL_to_rank[] = {-MAX_DTZ, -MAX_DTZ + 101, 0, MAX_DTZ - 101, MAX_DTZ};
 
     ProbeState result = OK;
+    StateInfo  st;
     WDLScore   wdl;
 
 
     // Probe and rank each move
     for (auto& m : rootMoves)
     {
-        pos.do_move(m.pv[0]);
+        pos.do_move(m.pv[0], st);
 
-        if ((rule50 && pos.is_draw(1)) || pos.is_repetition(1))
+        if (pos.is_draw(1))
             wdl = WDLDraw;
         else
             wdl = -probe_wdl(pos, &result);
@@ -1985,8 +1947,6 @@ Config Tablebases::rank_root_moves(const OptionsMap&            options,
 
     if (config.rootInTB)
     {
-        config.dtzRanked = dtz_available;
-
         // Sort moves according to TB rank
         std::stable_sort(
           rootMoves.begin(), rootMoves.end(),

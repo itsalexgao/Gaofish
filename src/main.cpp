@@ -20,7 +20,9 @@
 #include <memory>
 #include <utility>
 
+#include "attacks.h"
 #include "misc.h"
+#include "position.h"
 #include "tune.h"
 #include "uci.h"
 
@@ -35,7 +37,12 @@ __attribute__((used)) // keep main alive
 #endif
 
 int main(int argc, char* argv[]) {
-    std::cout << engine_info() << std::endl;
+    Distributed::init();
+    if (Distributed::is_root())
+        std::cout << engine_info() << std::endl;
+
+    Attacks::init();
+    Position::init();
 
     auto cli = CommandLine(argc, argv);
     auto uci = std::make_unique<UCIEngine>(std::move(cli));
@@ -43,6 +50,8 @@ int main(int argc, char* argv[]) {
     Tune::init(uci->engine_options());
 
     uci->loop();
+
+    Distributed::finalize();
 
     return 0;
 }

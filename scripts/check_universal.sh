@@ -20,7 +20,6 @@ if [ "$(uname)" = 'Linux' ]; then
 # Windows 11 doesn't support these old arches
 PAIRS="
 p4p:x86-64
-mrm:x86-64
 nhm:x86-64-sse41-popcnt
 "
 else
