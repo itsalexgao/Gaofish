@@ -20,23 +20,20 @@
 
 #include <algorithm>
 #include <cassert>
-#include <cmath>
-#include <cstdlib>
-#include <iostream>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 #include "bitboard.h"
 #include "history.h"
 #include "memory.h"
 #include "movegen.h"
-#include "position.h"
 #include "search.h"
 #include "syzygy/tbprobe.h"
+#include "timeman.h"
 #include "types.h"
 #include "uci.h"
 #include "ucioption.h"
@@ -45,23 +42,17 @@ namespace Stockfish {
 
 // Constructor launches the thread and waits until it goes to sleep
 // in idle_loop(). Note that 'searching' and 'exit' should be already set.
-Thread::Thread(Search::SharedState&                   sharedState,
-               std::unique_ptr<Search::SearchManager> sm,
-               usize                                  n,
-               usize                                  numaN,
-               usize                                  totalNumaCount,
-               OptionalThreadToNumaNodeBinder         binder) :
+Thread::Thread(Search::SharedState&                    sharedState,
+               std::unique_ptr<Search::ISearchManager> sm,
+               size_t                                  n,
+               size_t                                  numaN,
+               size_t                                  totalNumaCount,
+               OptionalThreadToNumaNodeBinder          binder) :
     idx(n),
     idxInNuma(numaN),
     totalNuma(totalNumaCount),
-    stdThread(
-      create_native_thread(NativeThreadOptions{}.setLargeStack(true), &Thread::idle_loop, this)) {
-
-    if (!stdThread.joinable())
-    {
-        std::cerr << "Failed to create search thread\n";
-        std::exit(EXIT_FAILURE);
-    }
+    nthreads(sharedState.options["Threads"]),
+    stdThread(&Thread::idle_loop, this) {
 
     wait_for_search_finished();
 
@@ -147,10 +138,10 @@ void Thread::idle_loop() {
 
 Search::SearchManager* ThreadPool::main_manager() { return main_thread()->worker->main_manager(); }
 
-u64 ThreadPool::nodes_searched() const { return accumulate(&Search::Worker::nodes); }
-u64 ThreadPool::tb_hits() const { return accumulate(&Search::Worker::tbHits); }
+uint64_t ThreadPool::nodes_searched() const { return accumulate(&Search::Worker::nodes); }
+uint64_t ThreadPool::tb_hits() const { return accumulate(&Search::Worker::tbHits); }
 
-static usize next_power_of_two(u64 count) { return count > 1 ? 2ULL << msb(count - 1) : 1; }
+static size_t next_power_of_two(uint64_t count) { return count > 1 ? (2ULL << msb(count - 1)) : 1; }
 
 // Creates/destroys threads to match the requested number.
 // Created and launched threads will immediately go to sleep in idle_loop.
@@ -168,7 +159,7 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
         boundThreadToNumaNode.clear();
     }
 
-    const usize requested = sharedState.options["Threads"];
+    const size_t requested = sharedState.options["Threads"];
 
     if (requested > 0)  // create new thread(s)
     {
@@ -190,7 +181,7 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
             return true;
         }();
 
-        std::map<NumaIndex, usize> counts;
+        std::map<NumaIndex, size_t> counts;
         boundThreadToNumaNode = doBindThreads
                                 ? numaConfig.distribute_threads_among_numa_nodes(requested)
                                 : std::vector<NumaIndex>{};
@@ -198,14 +189,16 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
         if (boundThreadToNumaNode.empty())
             counts[0] = requested;  // Pretend all threads are part of numa node 0
         else
-            for (usize i = 0; i < boundThreadToNumaNode.size(); ++i)
+        {
+            for (size_t i = 0; i < boundThreadToNumaNode.size(); ++i)
                 counts[boundThreadToNumaNode[i]]++;
+        }
 
         sharedState.sharedHistories.clear();
         for (auto pair : counts)
         {
             NumaIndex numaIndex = pair.first;
-            u64       count     = pair.second;
+            uint64_t  count     = pair.second;
             auto      f         = [&]() {
                 sharedState.sharedHistories.try_emplace(numaIndex, next_power_of_two(count));
             };
@@ -218,15 +211,15 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
         auto threadsPerNode = counts;
         counts.clear();
 
-        assert(threads.size() == 0);
-
         while (threads.size() < requested)
         {
-            const usize     threadId      = threads.size();
+            const size_t    threadId      = threads.size();
             const NumaIndex numaId        = doBindThreads ? boundThreadToNumaNode[threadId] : 0;
             auto            create_thread = [&]() {
-                auto manager =
-                  threadId == 0 ? std::make_unique<Search::SearchManager>(updateContext) : nullptr;
+                auto manager = threadId == 0
+                                          ? std::unique_ptr<Search::ISearchManager>(
+                                   std::make_unique<Search::SearchManager>(updateContext))
+                                          : std::make_unique<Search::NullSearchManager>();
 
                 // When not binding threads we want to force all access to happen
                 // from the same NUMA node, because in case of NUMA replicated memory
@@ -247,7 +240,8 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
                 create_thread();
         }
 
-        main_manager()->clear();
+        clear();
+
         main_thread()->wait_for_search_finished();
     }
 }
@@ -255,7 +249,7 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
 
 // Sets threadPool data to initial values
 void ThreadPool::clear() {
-    if (threads.empty())
+    if (threads.size() == 0)
         return;
 
     for (auto&& th : threads)
@@ -264,62 +258,83 @@ void ThreadPool::clear() {
     for (auto&& th : threads)
         th->wait_for_search_finished();
 
-    main_manager()->clear();
+    // These two affect the time taken on the first move of a game:
+    main_manager()->bestPreviousAverageScore = VALUE_INFINITE;
+    main_manager()->previousTimeReduction    = 0.85;
+
+    main_manager()->callsCnt           = 0;
+    main_manager()->bestPreviousScore  = VALUE_INFINITE;
+    main_manager()->originalTimeAdjust = -1;
+    main_manager()->tm.clear();
 }
 
-void ThreadPool::run_on_thread(usize threadId, std::function<void()> f) {
+void ThreadPool::run_on_thread(size_t threadId, std::function<void()> f) {
     assert(threads.size() > threadId);
     threads[threadId]->run_custom_job(std::move(f));
 }
 
-void ThreadPool::wait_on_thread(usize threadId) {
+void ThreadPool::wait_on_thread(size_t threadId) {
     assert(threads.size() > threadId);
     threads[threadId]->wait_for_search_finished();
 }
 
-usize ThreadPool::num_threads() const { return threads.size(); }
+size_t ThreadPool::num_threads() const { return threads.size(); }
 
 
 // Wakes up main thread waiting in idle_loop() and returns immediately.
 // Main thread will wake up other threads and start the search.
 void ThreadPool::start_thinking(const OptionsMap&  options,
                                 Position&          pos,
+                                StateListPtr&      states,
                                 Search::LimitsType limits) {
 
     main_thread()->wait_for_search_finished();
 
-    main_manager()->stopOnPonderhit = stop = false;
-    main_manager()->ponder                 = limits.ponderMode;
+    main_manager()->stopOnPonderhit = stop = abortedSearch = false;
+    main_manager()->ponder                                 = limits.ponderMode;
 
     increaseDepth = true;
 
     Search::RootMoves rootMoves;
+    const auto        legalmoves = MoveList<LEGAL>(pos);
 
     for (const auto& uciMove : limits.searchmoves)
     {
         auto move = UCIEngine::to_move(pos, uciMove);
 
-        if (move != Move::none())
+        if (std::find(legalmoves.begin(), legalmoves.end(), move) != legalmoves.end())
             rootMoves.emplace_back(move);
     }
 
     if (rootMoves.empty())
-        for (const auto& m : MoveList<ALL>(pos))
+        for (const auto& m : legalmoves)
             rootMoves.emplace_back(m);
 
     Tablebases::Config tbConfig = Tablebases::rank_root_moves(options, pos, rootMoves);
 
+    // After ownership transfer 'states' becomes empty, so if we stop the search
+    // and call 'go' again without setting a new position states.get() == nullptr.
+    assert(states.get() || setupStates.get());
+
+    if (states.get())
+        setupStates = std::move(states);  // Ownership transfer, states is now empty
+
+    // We use Position::set() to set root position across threads. But there are
+    // some StateInfo fields (previous, pliesFromNull, capturedPiece) that cannot
+    // be deduced from a fen string, so set() clears them and they are set from
+    // setupStates->back() later. The rootState is per thread, earlier states are
+    // shared since they are read-only.
     for (auto&& th : threads)
     {
         th->run_custom_job([&]() {
             th->worker->limits = limits;
             th->worker->nodes = th->worker->tbHits = th->worker->bestMoveChanges = 0;
             th->worker->nmpMinPly                                                = 0;
-            th->worker->rootDepth                                                = 0;
-            th->worker->rootMoves                                                = rootMoves;
-            th->worker->rootPos.set(pos.fen(), pos.is_chess960());
-            th->worker->rootPos.copy_state_infos(pos);
-            th->worker->tbConfig = tbConfig;
+            th->worker->rootDepth = th->worker->completedDepth = 0;
+            th->worker->rootMoves                              = rootMoves;
+            th->worker->rootPos.set(pos.fen(), pos.is_chess960(), &th->worker->rootState);
+            th->worker->rootState = setupStates->back();
+            th->worker->tbConfig  = tbConfig;
         });
     }
 
@@ -332,50 +347,63 @@ void ThreadPool::start_thinking(const OptionsMap&  options,
 Thread* ThreadPool::get_best_thread() const {
 
     Thread* bestThread = threads.front().get();
-    Value   minScore   = VALUE_INFINITE;
+    Value   minScore   = VALUE_NONE;
 
-    std::unordered_map<Move, i64, Move::MoveHash> votes(
+    std::unordered_map<Move, int64_t, Move::MoveHash> votes(
       2 * std::min(size(), bestThread->worker->rootMoves.size()));
 
+    // Find the minimum score of all threads
     for (auto&& th : threads)
         minScore = std::min(minScore, th->worker->rootMoves[0].score);
 
-    // Vote according to score, and select the best thread
+    // Vote according to score and depth, and select the best thread
+    auto thread_voting_value = [minScore](Thread* th) {
+        return (th->worker->rootMoves[0].score - minScore + 14) * int(th->worker->completedDepth);
+    };
+
     for (auto&& th : threads)
-        votes[th->worker->rootMoves[0].pv[0]] += th->worker->rootMoves[0].score - minScore + 14;
+        votes[th->worker->rootMoves[0].pv[0]] += thread_voting_value(th.get());
 
     for (auto&& th : threads)
     {
-        const auto& bestThreadMove = bestThread->worker->rootMoves[0];
-        const auto& newThreadMove  = th->worker->rootMoves[0];
+        const auto bestThreadScore = bestThread->worker->rootMoves[0].score;
+        const auto newThreadScore  = th->worker->rootMoves[0].score;
 
-        const auto bestThreadMoveVote = votes[bestThreadMove.pv[0]];
-        const auto newThreadMoveVote  = votes[newThreadMove.pv[0]];
+        const auto& bestThreadPV = bestThread->worker->rootMoves[0].pv;
+        const auto& newThreadPV  = th->worker->rootMoves[0].pv;
 
-        // Aborted (d1) searches may lead to inexact win (or loss) scores.
-        const bool bestThreadDecisive = bestThreadMove.score != -VALUE_INFINITE
-                                     && is_decisive(bestThreadMove.score)
-                                     && !bestThreadMove.is_inexact();
-        const bool newThreadDecisive = newThreadMove.score != -VALUE_INFINITE
-                                    && is_decisive(newThreadMove.score)
-                                    && !newThreadMove.is_inexact();
+        const auto bestThreadMoveVote = votes[bestThreadPV[0]];
+        const auto newThreadMoveVote  = votes[newThreadPV[0]];
 
-        if (bestThreadDecisive)
+        const bool bestThreadInProvenWin = is_win(bestThreadScore);
+        const bool newThreadInProvenWin  = is_win(newThreadScore);
+
+        const bool bestThreadInProvenLoss =
+          bestThreadScore != -VALUE_INFINITE && is_loss(bestThreadScore);
+        const bool newThreadInProvenLoss =
+          newThreadScore != -VALUE_INFINITE && is_loss(newThreadScore);
+
+        // We make sure not to pick a thread with truncated principal variation
+        const bool betterVotingValue =
+          thread_voting_value(th.get()) * int(newThreadPV.size() > 2)
+          > thread_voting_value(bestThread) * int(bestThreadPV.size() > 2);
+
+        if (bestThreadInProvenWin)
         {
-            // Make sure we pick the shortest mate / TB conversion.
-            if (newThreadDecisive && std::abs(newThreadMove.score) > std::abs(bestThreadMove.score))
-            {
-                assert((is_win(bestThreadMove.score) && is_win(newThreadMove.score))
-                       || (is_loss(bestThreadMove.score) && is_loss(newThreadMove.score)));
-
+            // Make sure we pick the shortest mate / TB conversion
+            if (newThreadScore > bestThreadScore)
                 bestThread = th.get();
-            }
         }
-        else if (newThreadDecisive
-                 || (!is_loss(newThreadMove.score)
+        else if (bestThreadInProvenLoss)
+        {
+            // Make sure we pick the shortest mated / TB conversion
+            if (newThreadInProvenLoss && newThreadScore < bestThreadScore)
+                bestThread = th.get();
+        }
+        else if (newThreadInProvenWin || newThreadInProvenLoss
+                 || (!is_loss(newThreadScore)
                      && (newThreadMoveVote > bestThreadMoveVote
-                         || (newThreadMoveVote == bestThreadMoveVote
-                             && newThreadMove.pv.size() > bestThreadMove.pv.size()))))
+                         || (newThreadMoveVote == bestThreadMoveVote && betterVotingValue))))
             bestThread = th.get();
     }
 
@@ -401,12 +429,8 @@ void ThreadPool::wait_for_search_finished() const {
             th->wait_for_search_finished();
 }
 
-std::vector<usize> ThreadPool::get_bound_thread_to_numa_node() const {
-    return boundThreadToNumaNode;
-}
-
-std::vector<usize> ThreadPool::get_bound_thread_count_by_numa_node() const {
-    std::vector<usize> counts;
+std::vector<size_t> ThreadPool::get_bound_thread_count_by_numa_node() const {
+    std::vector<size_t> counts;
 
     if (!boundThreadToNumaNode.empty())
     {
@@ -422,13 +446,6 @@ std::vector<usize> ThreadPool::get_bound_thread_count_by_numa_node() const {
     }
 
     return counts;
-}
-
-usize ThreadPool::numa_nodes() const {
-    std::unordered_set<usize> seen;
-    for (NumaIndex n : boundThreadToNumaNode)
-        seen.insert(n);
-    return std::max(seen.size(), usize(1));
 }
 
 void ThreadPool::ensure_network_replicated() {

@@ -20,8 +20,8 @@
 #define MOVEGEN_H_INCLUDED
 
 #include <algorithm>  // IWYU pragma: keep
+#include <cstddef>
 
-#include "misc.h"
 #include "types.h"
 
 namespace Stockfish {
@@ -32,7 +32,8 @@ enum GenType {
     CAPTURES,
     QUIETS,
     EVASIONS,
-    ALL
+    NON_EVASIONS,
+    LEGAL
 };
 
 struct ExtMove: public Move {
@@ -60,7 +61,7 @@ struct MoveList {
         last(generate<T>(pos, moveList)) {}
     const Move* begin() const { return moveList; }
     const Move* end() const { return last; }
-    usize       size() const { return last - moveList; }
+    size_t      size() const { return last - moveList; }
     bool        contains(Move move) const { return std::find(begin(), end(), move) != end(); }
 
    private:

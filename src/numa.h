@@ -20,25 +20,24 @@
 #define NUMA_H_INCLUDED
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 #include <cstring>
 
-#include "misc.h"
 #include "shm.h"
-#include "thread_native.h"
 
 // We support linux very well, but we explicitly do NOT support Android,
 // because there is no affected systems, not worth maintaining.
@@ -53,6 +52,10 @@
         #undef _WIN32_WINNT
         #define _WIN32_WINNT 0x0601  // Force to include needed API prototypes
     #endif
+
+// On Windows each processor group can have up to 64 processors.
+// https://learn.microsoft.com/en-us/windows/win32/procthread/processor-groups
+static constexpr size_t WIN_PROCESSOR_GROUP_SIZE = 64;
 
     #if !defined(NOMINMAX)
         #define NOMINMAX
@@ -70,10 +73,12 @@ using GetThreadSelectedCpuSetMasks_t = BOOL (*)(HANDLE, PGROUP_AFFINITY, USHORT,
 
 #endif
 
+#include "misc.h"
+
 namespace Stockfish {
 
-using CpuIndex  = usize;
-using NumaIndex = usize;
+using CpuIndex  = size_t;
+using NumaIndex = size_t;
 
 inline CpuIndex get_hardware_concurrency() {
     CpuIndex concurrency = std::thread::hardware_concurrency();
@@ -91,10 +96,6 @@ inline CpuIndex get_hardware_concurrency() {
 inline const CpuIndex SYSTEM_THREADS_NB = std::max<CpuIndex>(1, get_hardware_concurrency());
 
 #if defined(_WIN64)
-
-// On Windows each processor group can have up to 64 processors.
-// https://learn.microsoft.com/en-us/windows/win32/procthread/processor-groups
-static constexpr usize WIN_PROCESSOR_GROUP_SIZE = 64;
 
 struct WindowsAffinity {
     std::optional<std::set<CpuIndex>> oldApi;
@@ -133,7 +134,7 @@ inline std::pair<BOOL, std::vector<USHORT>> get_process_group_affinity() {
 
     // GetProcessGroupAffinity requires the GroupArray argument to be
     // aligned to 4 bytes instead of just 2.
-    static constexpr usize GroupArrayMinimumAlignment = 4;
+    static constexpr size_t GroupArrayMinimumAlignment = 4;
     static_assert(GroupArrayMinimumAlignment >= alignof(USHORT));
 
     // The function should succeed the second time, but it may fail if the group
@@ -153,11 +154,15 @@ inline std::pair<BOOL, std::vector<USHORT>> get_process_group_affinity() {
           GetProcessGroupAffinity(GetCurrentProcess(), &GroupCount, GroupArrayAligned);
 
         if (status == 0 && GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        {
             break;
+        }
 
         if (status != 0)
+        {
             return std::make_pair(status,
                                   std::vector(GroupArrayAligned, GroupArrayAligned + GroupCount));
+        }
     }
 
     return std::make_pair(0, std::vector<USHORT>());
@@ -190,7 +195,9 @@ inline WindowsAffinity get_process_affinity() {
         // We expect ERROR_INSUFFICIENT_BUFFER from GetThreadSelectedCpuSetMasks,
         // but other failure is an actual error.
         if (status == 0 && GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        {
             affinity.isNewDeterminate = false;
+        }
         else if (RequiredMaskCount > 0)
         {
             // If RequiredMaskCount then these affinities were never set, but it's
@@ -201,18 +208,22 @@ inline WindowsAffinity get_process_affinity() {
                                                     RequiredMaskCount, &RequiredMaskCount);
 
             if (status == 0)
+            {
                 affinity.isNewDeterminate = false;
+            }
             else
             {
                 std::set<CpuIndex> cpus;
 
                 for (USHORT i = 0; i < RequiredMaskCount; ++i)
                 {
-                    const usize procGroupIndex = groupAffinities[i].Group;
+                    const size_t procGroupIndex = groupAffinities[i].Group;
 
-                    for (usize j = 0; j < WIN_PROCESSOR_GROUP_SIZE; ++j)
+                    for (size_t j = 0; j < WIN_PROCESSOR_GROUP_SIZE; ++j)
+                    {
                         if (groupAffinities[i].Mask & (KAFFINITY(1) << j))
                             cpus.insert(procGroupIndex * WIN_PROCESSOR_GROUP_SIZE + j);
+                    }
                 }
 
                 affinity.newApi = std::move(cpus);
@@ -260,12 +271,14 @@ inline WindowsAffinity get_process_affinity() {
         {
             std::set<CpuIndex> cpus;
 
-            const usize procGroupIndex = groupAffinity[0];
+            const size_t procGroupIndex = groupAffinity[0];
 
-            const u64 mask = static_cast<u64>(proc);
-            for (usize j = 0; j < WIN_PROCESSOR_GROUP_SIZE; ++j)
+            const uint64_t mask = static_cast<uint64_t>(proc);
+            for (size_t j = 0; j < WIN_PROCESSOR_GROUP_SIZE; ++j)
+            {
                 if (mask & (KAFFINITY(1) << j))
                     cpus.insert(procGroupIndex * WIN_PROCESSOR_GROUP_SIZE + j);
+            }
 
             affinity.oldApi = std::move(cpus);
         }
@@ -285,7 +298,7 @@ inline WindowsAffinity get_process_affinity() {
 
         if (GetThreadSelectedCpuSetMasks_f != nullptr)
         {
-            NativeThread th = create_native_thread(NativeThreadOptions{}, [&]() {
+            std::thread th([&]() {
                 std::set<CpuIndex> cpus;
                 bool               isAffinityFull = true;
 
@@ -299,8 +312,8 @@ inline WindowsAffinity get_process_affinity() {
                     // choice could influence the resulting affinity.
                     // We assume the processor IDs within the group are
                     // filled sequentially from 0.
-                    u64 procCombined = std::numeric_limits<u64>::max();
-                    u64 sysCombined  = std::numeric_limits<u64>::max();
+                    uint64_t procCombined = std::numeric_limits<uint64_t>::max();
+                    uint64_t sysCombined  = std::numeric_limits<uint64_t>::max();
 
                     for (int i = 0; i < std::min(numActiveProcessors, 2); ++i)
                     {
@@ -328,23 +341,27 @@ inline WindowsAffinity get_process_affinity() {
                             return;
                         }
 
-                        procCombined &= static_cast<u64>(proc2);
-                        sysCombined &= static_cast<u64>(sys2);
+                        procCombined &= static_cast<uint64_t>(proc2);
+                        sysCombined &= static_cast<uint64_t>(sys2);
                     }
 
                     if (procCombined != sysCombined)
                         isAffinityFull = false;
 
-                    for (usize j = 0; j < WIN_PROCESSOR_GROUP_SIZE; ++j)
+                    for (size_t j = 0; j < WIN_PROCESSOR_GROUP_SIZE; ++j)
+                    {
                         if (procCombined & (KAFFINITY(1) << j))
                             cpus.insert(procGroupIndex * WIN_PROCESSOR_GROUP_SIZE + j);
+                    }
                 }
 
                 // We have to detect the case where the affinity was not set,
                 // or is set to all processors so that we correctly produce as
                 // std::nullopt result.
                 if (!isAffinityFull)
+                {
                     affinity.oldApi = std::move(cpus);
+                }
             });
 
             th.join();
@@ -422,7 +439,7 @@ inline std::set<CpuIndex> get_process_affinity() {
     if (mask == nullptr)
         std::exit(EXIT_FAILURE);
 
-    const usize masksize = CPU_ALLOC_SIZE(MaxNumCpus);
+    const size_t masksize = CPU_ALLOC_SIZE(MaxNumCpus);
 
     CPU_ZERO_S(masksize, mask);
 
@@ -485,7 +502,7 @@ struct SystemNumaPolicy {};
 struct L3DomainsPolicy {};
 // Group system-reported L3 domains until they reach bundleSize
 struct BundledL3Policy {
-    usize bundleSize;
+    size_t bundleSize;
 };
 
 using NumaAutoPolicy = std::variant<SystemNumaPolicy, L3DomainsPolicy, BundledL3Policy>;
@@ -564,9 +581,11 @@ class NumaConfig {
         bool l3Success = false;
         if (!std::holds_alternative<SystemNumaPolicy>(policy))
         {
-            usize l3BundleSize = 0;
+            size_t l3BundleSize = 0;
             if (const auto* v = std::get_if<BundledL3Policy>(&policy))
+            {
                 l3BundleSize = v->bundleSize;
+            }
             if (auto l3Cfg =
                   try_get_l3_aware_config(respectProcessAffinity, l3BundleSize, is_cpu_allowed))
             {
@@ -599,29 +618,31 @@ class NumaConfig {
         //     be scheduled to processors on any other group.
         //
         // used to be guarded by if (STARTUP_USE_OLD_AFFINITY_API)
-        NumaConfig splitCfg = empty();
-
-        NumaIndex splitNodeIndex = 0;
-        for (const auto& cpus : cfg.nodes)
         {
-            if (cpus.empty())
-                continue;
+            NumaConfig splitCfg = empty();
 
-            usize lastProcGroupIndex = *cpus.begin() / WIN_PROCESSOR_GROUP_SIZE;
-            for (CpuIndex c : cpus)
+            NumaIndex splitNodeIndex = 0;
+            for (const auto& cpus : cfg.nodes)
             {
-                const usize procGroupIndex = c / WIN_PROCESSOR_GROUP_SIZE;
-                if (procGroupIndex != lastProcGroupIndex)
-                {
-                    splitNodeIndex += 1;
-                    lastProcGroupIndex = procGroupIndex;
-                }
-                splitCfg.add_cpu_to_node(splitNodeIndex, c);
-            }
-            splitNodeIndex += 1;
-        }
+                if (cpus.empty())
+                    continue;
 
-        cfg = std::move(splitCfg);
+                size_t lastProcGroupIndex = *(cpus.begin()) / WIN_PROCESSOR_GROUP_SIZE;
+                for (CpuIndex c : cpus)
+                {
+                    const size_t procGroupIndex = c / WIN_PROCESSOR_GROUP_SIZE;
+                    if (procGroupIndex != lastProcGroupIndex)
+                    {
+                        splitNodeIndex += 1;
+                        lastProcGroupIndex = procGroupIndex;
+                    }
+                    splitCfg.add_cpu_to_node(splitNodeIndex, c);
+                }
+                splitNodeIndex += 1;
+            }
+
+            cfg = std::move(splitCfg);
+        }
     #endif
 
 #endif
@@ -642,12 +663,8 @@ class NumaConfig {
     // ','-separated cpu indices
     // supports "first-last" range syntax for cpu indices
     // For example "0-15,128-143:16-31,144-159:32-47,160-175:48-63,176-191"
-    // Only processors that exist on this system are accepted.
-    static std::optional<NumaConfig> from_string(const std::string& s) {
+    static NumaConfig from_string(const std::string& s) {
         NumaConfig cfg = empty();
-
-        // Binding a thread to processors that do not exist would fail
-        const NumaConfig systemCfg = from_system(SystemNumaPolicy{}, false);
 
         NumaIndex n = 0;
         for (auto&& nodeStr : split(s, ":"))
@@ -656,16 +673,14 @@ class NumaConfig {
             if (!indices.empty())
             {
                 for (auto idx : indices)
-                    if (!systemCfg.is_cpu_assigned(CpuIndex(idx))
-                        || !cfg.add_cpu_to_node(n, CpuIndex(idx)))
-                        return std::nullopt;
+                {
+                    if (!cfg.add_cpu_to_node(n, CpuIndex(idx)))
+                        std::exit(EXIT_FAILURE);
+                }
 
                 n += 1;
             }
         }
-
-        if (n == 0)  // failed to parse any nodes
-            return std::nullopt;
 
         cfg.customAffinity = true;
 
@@ -754,7 +769,7 @@ class NumaConfig {
         if (numThreads <= 1)
             return false;
 
-        usize largestNodeSize = 0;
+        size_t largestNodeSize = 0;
         for (auto&& cpus : nodes)
             if (cpus.size() > largestNodeSize)
                 largestNodeSize = cpus.size();
@@ -765,7 +780,7 @@ class NumaConfig {
                 <= SmallNodeThreshold;
         };
 
-        usize numNotSmallNodes = 0;
+        size_t numNotSmallNodes = 0;
         for (auto&& cpus : nodes)
             if (!is_node_small(cpus))
                 numNotSmallNodes += 1;
@@ -785,7 +800,7 @@ class NumaConfig {
         }
         else
         {
-            std::vector<usize> occupation(nodes.size(), 0);
+            std::vector<size_t> occupation(nodes.size(), 0);
             for (CpuIndex c = 0; c < numThreads; ++c)
             {
                 NumaIndex bestNode{0};
@@ -814,7 +829,7 @@ class NumaConfig {
     }
 
     NumaReplicatedAccessToken bind_current_thread_to_numa_node(NumaIndex n) const {
-        if (n >= nodes.size() || nodes[n].empty())
+        if (n >= nodes.size() || nodes[n].size() == 0)
             std::exit(EXIT_FAILURE);
 
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -823,7 +838,7 @@ class NumaConfig {
         if (mask == nullptr)
             std::exit(EXIT_FAILURE);
 
-        const usize masksize = CPU_ALLOC_SIZE(highestCpuIndex + 1);
+        const size_t masksize = CPU_ALLOC_SIZE(highestCpuIndex + 1);
 
         CPU_ZERO_S(masksize, mask);
 
@@ -865,8 +880,8 @@ class NumaConfig {
 
             for (CpuIndex c : nodes[n])
             {
-                const usize procGroupIndex     = c / WIN_PROCESSOR_GROUP_SIZE;
-                const usize idxWithinProcGroup = c % WIN_PROCESSOR_GROUP_SIZE;
+                const size_t procGroupIndex     = c / WIN_PROCESSOR_GROUP_SIZE;
+                const size_t idxWithinProcGroup = c % WIN_PROCESSOR_GROUP_SIZE;
                 groupAffinities[procGroupIndex].Mask |= KAFFINITY(1) << idxWithinProcGroup;
             }
 
@@ -904,12 +919,12 @@ class NumaConfig {
             GROUP_AFFINITY affinity;
             std::memset(&affinity, 0, sizeof(GROUP_AFFINITY));
             // We use an ordered set to be sure to get the smallest cpu number here.
-            const usize forcedProcGroupIndex = *nodes[n].begin() / WIN_PROCESSOR_GROUP_SIZE;
-            affinity.Group                   = static_cast<WORD>(forcedProcGroupIndex);
+            const size_t forcedProcGroupIndex = *(nodes[n].begin()) / WIN_PROCESSOR_GROUP_SIZE;
+            affinity.Group                    = static_cast<WORD>(forcedProcGroupIndex);
             for (CpuIndex c : nodes[n])
             {
-                const usize procGroupIndex     = c / WIN_PROCESSOR_GROUP_SIZE;
-                const usize idxWithinProcGroup = c % WIN_PROCESSOR_GROUP_SIZE;
+                const size_t procGroupIndex     = c / WIN_PROCESSOR_GROUP_SIZE;
+                const size_t idxWithinProcGroup = c % WIN_PROCESSOR_GROUP_SIZE;
                 // We skip processors that are not in the same processor group.
                 // If everything was set up correctly this will never be an issue,
                 // but we have to account for bad NUMA node specification.
@@ -937,16 +952,10 @@ class NumaConfig {
 
     template<typename FuncT>
     void execute_on_numa_node(NumaIndex n, FuncT&& f) const {
-        NativeThread th = create_native_thread(NativeThreadOptions{}, [this, &f, n]() {
+        std::thread th([this, &f, n]() {
             bind_current_thread_to_numa_node(n);
             std::forward<FuncT>(f)();
         });
-
-        if (!th.joinable())
-        {
-            std::cerr << "Failed to execute function on NUMA node\n";
-            std::exit(EXIT_FAILURE);
-        }
 
         th.join();
     }
@@ -1017,8 +1026,8 @@ class NumaConfig {
         return true;
     }
 
-    static std::vector<usize> indices_from_shortened_string(const std::string& s) {
-        std::vector<usize> indices;
+    static std::vector<size_t> indices_from_shortened_string(const std::string& s) {
+        std::vector<size_t> indices;
 
         if (s.empty())
             return indices;
@@ -1031,19 +1040,17 @@ class NumaConfig {
             auto parts = split(ss, "-");
             if (parts.size() == 1)
             {
-                auto c = str_to_size_t(std::string(parts[0]));
-                if (c.has_value())
-                    indices.emplace_back(*c);
+                const CpuIndex c = CpuIndex{str_to_size_t(std::string(parts[0]))};
+                indices.emplace_back(c);
             }
             else if (parts.size() == 2)
             {
-                constexpr usize MaxIndices = 1 << 20;  // prevent oom
-
-                auto cfirst = str_to_size_t(std::string(parts[0]));
-                auto clast  = str_to_size_t(std::string(parts[1]));
-                if (cfirst.has_value() && clast.has_value() && *clast - *cfirst < MaxIndices)
-                    for (usize i = 0; i <= *clast - *cfirst; ++i)
-                        indices.emplace_back(*cfirst + i);
+                const CpuIndex cfirst = CpuIndex{str_to_size_t(std::string(parts[0]))};
+                const CpuIndex clast  = CpuIndex{str_to_size_t(std::string(parts[1]))};
+                for (size_t c = cfirst; c <= clast; ++c)
+                {
+                    indices.emplace_back(c);
+                }
             }
         }
 
@@ -1075,11 +1082,13 @@ class NumaConfig {
         // /sys/devices/system/node/online contains information about active NUMA nodes
         auto nodeIdsStr = read_file_to_string("/sys/devices/system/node/online");
         if (!nodeIdsStr.has_value() || nodeIdsStr->empty())
+        {
             fallback();
+        }
         else
         {
             remove_whitespace(*nodeIdsStr);
-            for (usize n : indices_from_shortened_string(*nodeIdsStr))
+            for (size_t n : indices_from_shortened_string(*nodeIdsStr))
             {
                 // /sys/devices/system/node/node.../cpulist
                 std::string path =
@@ -1096,9 +1105,11 @@ class NumaConfig {
                 else
                 {
                     remove_whitespace(*cpuIdsStr);
-                    for (usize c : indices_from_shortened_string(*cpuIdsStr))
+                    for (size_t c : indices_from_shortened_string(*cpuIdsStr))
+                    {
                         if (is_cpu_allowed(c))
                             cfg.add_cpu_to_node(n, c);
+                    }
                 }
             }
         }
@@ -1128,7 +1139,9 @@ class NumaConfig {
                                  + static_cast<CpuIndex>(number);
                 if (status != 0 && nodeNumber != std::numeric_limits<USHORT>::max()
                     && is_cpu_allowed(c))
+                {
                     cfg.add_cpu_to_node(nodeNumber, c);
+                }
             }
         }
 
@@ -1143,7 +1156,7 @@ class NumaConfig {
 
     template<typename Pred>
     static std::optional<NumaConfig> try_get_l3_aware_config(
-      bool respectProcessAffinity, usize bundleSize, [[maybe_unused]] Pred&& is_cpu_allowed) {
+      bool respectProcessAffinity, size_t bundleSize, [[maybe_unused]] Pred&& is_cpu_allowed) {
         // Get the normal system configuration so we know to which NUMA node
         // each L3 domain belongs.
         NumaConfig systemConfig =
@@ -1153,21 +1166,26 @@ class NumaConfig {
 #if defined(__linux__) && !defined(__ANDROID__)
 
         std::set<CpuIndex> seenCpus;
+        auto               nextUnseenCpu = [&seenCpus]() {
+            for (CpuIndex i = 0;; ++i)
+                if (!seenCpus.count(i))
+                    return i;
+        };
 
-        for (const auto& [next, _] : systemConfig.nodeByCpu)
+        while (true)
         {
-            if (seenCpus.count(next))
-                continue;
-
-            auto siblingsStr =
+            CpuIndex next = nextUnseenCpu();
+            auto     siblingsStr =
               read_file_to_string("/sys/devices/system/cpu/cpu" + std::to_string(next)
                                   + "/cache/index3/shared_cpu_list");
 
             if (!siblingsStr.has_value() || siblingsStr->empty())
-                continue;
+            {
+                break;  // we have read all available CPUs
+            }
 
             L3Domain domain;
-            for (usize c : indices_from_shortened_string(*siblingsStr))
+            for (size_t c : indices_from_shortened_string(*siblingsStr))
             {
                 if (is_cpu_allowed(c))
                 {
@@ -1177,7 +1195,9 @@ class NumaConfig {
                 seenCpus.insert(c);
             }
             if (!domain.cpus.empty())
+            {
                 l3Domains.emplace_back(std::move(domain));
+            }
         }
 
 #elif defined(_WIN64)
@@ -1218,7 +1238,7 @@ class NumaConfig {
     }
 
 
-    static NumaConfig from_l3_info(std::vector<L3Domain>&& domains, usize bundleSize) {
+    static NumaConfig from_l3_info(std::vector<L3Domain>&& domains, size_t bundleSize) {
         assert(!domains.empty());
 
         std::map<NumaIndex, std::vector<L3Domain>> list;
@@ -1235,7 +1255,7 @@ class NumaConfig {
             do
             {
                 changed = false;
-                for (usize j = 0; j + 1 < ds.size(); ++j)
+                for (size_t j = 0; j + 1 < ds.size(); ++j)
                 {
                     if (ds[j].cpus.size() + ds[j + 1].cpus.size() <= bundleSize)
                     {
@@ -1250,7 +1270,9 @@ class NumaConfig {
             {
                 const NumaIndex dn = n++;
                 for (CpuIndex cpu : d.cpus)
+                {
                     cfg.add_cpu_to_node(dn, cpu);
+                }
             }
         }
         return cfg;
@@ -1484,7 +1506,12 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
    public:
     using ReplicatorFuncType = std::function<T(const T&)>;
 
-    LazyNumaReplicatedSystemWide(NumaReplicationContext& ctx, LargePagePtr<T>&& source) :
+    LazyNumaReplicatedSystemWide(NumaReplicationContext& ctx) :
+        NumaReplicatedBase(ctx) {
+        prepare_replicate_from(std::make_unique<T>());
+    }
+
+    LazyNumaReplicatedSystemWide(NumaReplicationContext& ctx, std::unique_ptr<T>&& source) :
         NumaReplicatedBase(ctx) {
         prepare_replicate_from(std::move(source));
     }
@@ -1502,7 +1529,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
         return *this;
     }
 
-    LazyNumaReplicatedSystemWide& operator=(LargePagePtr<T>&& source) {
+    LazyNumaReplicatedSystemWide& operator=(std::unique_ptr<T>&& source) {
         prepare_replicate_from(std::move(source));
 
         return *this;
@@ -1536,7 +1563,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
 
     template<typename FuncT>
     void modify_and_replicate(FuncT&& f) {
-        auto source = make_unique_large_page<T>(*instances[0]);
+        auto source = std::make_unique<T>(*instances[0]);
         std::forward<FuncT>(f)(*source);
         prepare_replicate_from(std::move(source));
     }
@@ -1544,7 +1571,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
     void on_numa_config_changed() override {
         // Use the first one as the source. It doesn't matter which one we use,
         // because they all must be identical, but the first one is guaranteed to exist.
-        auto source = make_unique_large_page<T>(*instances[0]);
+        auto source = std::make_unique<T>(*instances[0]);
         prepare_replicate_from(std::move(source));
     }
 
@@ -1552,14 +1579,14 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
     mutable std::vector<SystemWideSharedConstant<T>> instances;
     mutable std::mutex                               mutex;
 
-    usize get_discriminator(NumaIndex idx) const {
+    std::size_t get_discriminator(NumaIndex idx) const {
         const NumaConfig& cfg     = get_numa_config();
         const NumaConfig& cfg_sys = NumaConfig::from_system(SystemNumaPolicy{}, false);
         // as a discriminator, locate the hardware/system numadomain this cpuindex belongs to
         CpuIndex    cpu     = *cfg.nodes[idx].begin();  // get a CpuIndex from NumaIndex
         NumaIndex   sys_idx = cfg_sys.is_cpu_assigned(cpu) ? cfg_sys.nodeByCpu.at(cpu) : 0;
         std::string s       = cfg_sys.to_string() + "$" + std::to_string(sys_idx);
-        return static_cast<usize>(hash_string(s));
+        return static_cast<std::size_t>(hash_string(s));
     }
 
     void ensure_present(NumaIndex idx) const {
@@ -1581,7 +1608,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
         });
     }
 
-    void prepare_replicate_from(LargePagePtr<T>&& source) {
+    void prepare_replicate_from(std::unique_ptr<T>&& source) {
         instances.clear();
 
         const NumaConfig& cfg = get_numa_config();

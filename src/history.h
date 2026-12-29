@@ -36,8 +36,8 @@
 namespace Stockfish {
 
 constexpr int PAWN_HISTORY_BASE_SIZE   = 8192;  // has to be a power of 2
-constexpr int UINT_16_HISTORY_SIZE     = std::numeric_limits<u16>::max() + 1;
-constexpr int CORRHIST_BASE_SIZE       = 2 * UINT_16_HISTORY_SIZE;
+constexpr int UINT_16_HISTORY_SIZE     = std::numeric_limits<uint16_t>::max() + 1;
+constexpr int CORRHIST_BASE_SIZE       = UINT_16_HISTORY_SIZE;
 constexpr int CORRECTION_HISTORY_LIMIT = 1024;
 constexpr int LOW_PLY_HISTORY_SIZE     = 5;
 
@@ -52,20 +52,27 @@ static_assert((CORRHIST_BASE_SIZE & (CORRHIST_BASE_SIZE - 1)) == 0,
 // the entry. The first template parameter T is the base type of the array,
 // and the second template parameter D limits the range of updates in [-D, D]
 // when we update values with the << operator
-template<typename T, int D, bool Shared = false>
+template<typename T, int D, bool Atomic = false>
 struct StatsEntry {
-    static_assert(std::is_integral_v<T> && std::is_signed_v<T>, "Not a signed integer type");
-    static_assert(D > 0 && D <= std::numeric_limits<T>::max()
-                    && D <= std::numeric_limits<int>::max() / D,
-                  "D can lead to overflows");
+    static_assert(std::is_arithmetic_v<T>, "Not an arithmetic type");
 
    private:
-    std::conditional_t<Shared, RelaxedAtomic<T>, T> entry;
+    std::conditional_t<Atomic, std::atomic<T>, T> entry;
 
    public:
-    void operator=(const T& v) { entry = v; }
+    void operator=(const T& v) {
+        if constexpr (Atomic)
+            entry.store(v, std::memory_order_relaxed);
+        else
+            entry = v;
+    }
 
-    operator T() const { return entry; }
+    operator T() const {
+        if constexpr (Atomic)
+            return entry.load(std::memory_order_relaxed);
+        else
+            return entry;
+    }
 
     void operator<<(int bonus) {
         // Make sure that bonus is in range [-D, D]
@@ -82,10 +89,10 @@ enum StatsType {
     Captures
 };
 
-template<typename T, int D, usize... Sizes>
+template<typename T, int D, std::size_t... Sizes>
 using Stats = MultiArray<StatsEntry<T, D>, Sizes...>;
 
-template<typename T, int D, usize... Sizes>
+template<typename T, int D, std::size_t... Sizes>
 using AtomicStats = MultiArray<StatsEntry<T, D, true>, Sizes...>;
 
 // DynStats is a dynamically sized array of Stats, used for thread-shared histories
@@ -93,62 +100,49 @@ using AtomicStats = MultiArray<StatsEntry<T, D, true>, Sizes...>;
 // the per-thread allocation count of T.
 template<typename T, int SizeMultiplier>
 struct DynStats {
-    explicit DynStats(usize s) :
-        size(s * SizeMultiplier),
-        data(make_unique_large_page<T[]>(size)) {}
+    explicit DynStats(size_t s) {
+        size = s * SizeMultiplier;
+        data = make_unique_large_page<T[]>(size);
+    }
     // Sets all values in the range to 0
-    void clear_range(int value, usize threadIdx, usize numaTotal) {
-        usize start = u64(threadIdx) * size / numaTotal;
+    void clear_range(int value, size_t threadIdx, size_t numaTotal) {
+        size_t start = uint64_t(threadIdx) * size / numaTotal;
         assert(start < size);
-        usize end = threadIdx + 1 == numaTotal ? size : u64(threadIdx + 1) * size / numaTotal;
+        size_t end = threadIdx + 1 == numaTotal ? size : uint64_t(threadIdx + 1) * size / numaTotal;
 
         while (start < end)
             data[start++].fill(value);
     }
-    usize get_size() const { return size; }
-    T&    operator[](usize index) {
+    size_t get_size() const { return size; }
+    T&     operator[](size_t index) {
         assert(index < size);
-        return data[index];
+        return data.get()[index];
     }
-    const T& operator[](usize index) const {
+    const T& operator[](size_t index) const {
         assert(index < size);
-        return data[index];
+        return data.get()[index];
     }
 
    private:
-    usize             size;
+    size_t            size;
     LargePagePtr<T[]> data;
 };
 
 // ButterflyHistory records how often quiet moves have been successful or unsuccessful
 // during the current search, and is used for reduction and move ordering decisions.
-// It is indexed by [color][from_to][from attacked][to attacked] (64 KiB total).
-constexpr int FROM_TO_HISTORY_SIZE = 4096;
-using ButterflyHistory = Stats<i16, 7183, COLOR_NB, FROM_TO_HISTORY_SIZE, 2, 2>;
-
-template<typename History>
-auto& butterfly_entry(History& history, Color c, Move m, Bitboard threats) {
-    return history[c][m.raw() & 0xFFF][bool(threats & m.from_sq())][bool(threats & m.to_sq())];
-}
+// It uses 2 tables (one for each color) indexed by the move's from and to squares,
+// see https://www.chessprogramming.org/Butterfly_Boards
+using ButterflyHistory = Stats<std::int16_t, 7183, COLOR_NB, UINT_16_HISTORY_SIZE>;
 
 // LowPlyHistory is addressed by ply and move's from and to squares, used
 // to improve move ordering near the root
-using LowPlyHistory = Stats<i16, 7183, LOW_PLY_HISTORY_SIZE, UINT_16_HISTORY_SIZE>;
+using LowPlyHistory = Stats<std::int16_t, 7183, LOW_PLY_HISTORY_SIZE, UINT_16_HISTORY_SIZE>;
 
-using CaptureHistoryEntry = StatsEntry<i16, 10692>;
-
-// CapturePieceToHistory is addressed by a move's [piece][to][attacked to][captured piece type]
-using CapturePieceToHistory =
-  MultiArray<CaptureHistoryEntry, PIECE_NB, SQUARE_NB, 2, PIECE_TYPE_NB>;
-
-template<typename History>
-auto& capture_entry(History& history, const Position& pos, Move m, Bitboard threats) {
-    const Square to = m.to_sq();
-    return history[pos.moved_piece(m)][to][bool(threats & to)][type_of(pos.piece_on(to))];
-}
+// CapturePieceToHistory is addressed by a move's [piece][to][captured piece type]
+using CapturePieceToHistory = Stats<std::int16_t, 10692, PIECE_NB, SQUARE_NB, PIECE_TYPE_NB>;
 
 // PieceToHistory is like ButterflyHistory but is addressed by a move's [piece][to]
-using PieceToHistory = AtomicStats<i16, 30000, PIECE_NB, SQUARE_NB>;
+using PieceToHistory = Stats<std::int16_t, 30000, PIECE_NB, SQUARE_NB>;
 
 // ContinuationHistory is the combined history of a given pair of moves, usually
 // the current one given a previous one. The nested history table is based on
@@ -156,66 +150,91 @@ using PieceToHistory = AtomicStats<i16, 30000, PIECE_NB, SQUARE_NB>;
 using ContinuationHistory = MultiArray<PieceToHistory, PIECE_NB, SQUARE_NB>;
 
 // PawnHistory is addressed by the pawn structure and a move's [piece][to]
-using PawnHistory = DynStats<AtomicStats<i16, 8192, PIECE_NB, SQUARE_NB>, PAWN_HISTORY_BASE_SIZE>;
+using PawnHistory =
+  DynStats<AtomicStats<std::int16_t, 8192, PIECE_NB, SQUARE_NB>, PAWN_HISTORY_BASE_SIZE>;
 
 // Correction histories record differences between the static evaluation of
 // positions and their search score. It is used to improve the static evaluation
 // used by some search heuristics.
 // see https://www.chessprogramming.org/Static_Evaluation_Correction_History
+enum CorrHistType {
+    Pawn,          // By color and pawn structure
+    Minor,         // By color and positions of minor pieces (Knight, Bishop)
+    NonPawn,       // By non-pawn material positions and color
+    PieceTo,       // By [piece][to] move
+    Continuation,  // Combined history of move pairs
+};
+
 template<typename T, int D>
 struct CorrectionBundle {
-    StatsEntry<T, D, true> pawn[2];  // Indexed by queen exists
+    StatsEntry<T, D, true> pawn;
     StatsEntry<T, D, true> minor;
     StatsEntry<T, D, true> nonPawnWhite;
     StatsEntry<T, D, true> nonPawnBlack;
 
-    void fill(T val) {
-        pawn[0]      = val;
-        pawn[1]      = val;
+    void operator=(T val) {
+        pawn         = val;
         minor        = val;
         nonPawnWhite = val;
         nonPawnBlack = val;
     }
 };
 
-using UnifiedCorrectionHistory =
-  DynStats<CorrectionBundle<i16, CORRECTION_HISTORY_LIMIT>, CORRHIST_BASE_SIZE>;
+namespace Detail {
 
-// PieceToCorrectionHistory is addressed by a move's [piece][to]
-using PieceToCorrectionHistory = Stats<i16, CORRECTION_HISTORY_LIMIT, PIECE_NB, SQUARE_NB>;
-
-// ContinuationCorrectionHistory is the combined correction history of a given pair of moves
-using ContinuationCorrectionHistory = MultiArray<PieceToCorrectionHistory, PIECE_NB, SQUARE_NB>;
-
-using TTMoveHistory = StatsEntry<i16, 8192>;
-
-struct ContinuationHistoryBlock {
-    ContinuationHistory table[2][2];
+template<CorrHistType>
+struct CorrHistTypedef {
+    using type =
+      DynStats<Stats<std::int16_t, CORRECTION_HISTORY_LIMIT, COLOR_NB>, CORRHIST_BASE_SIZE>;
 };
+
+template<>
+struct CorrHistTypedef<PieceTo> {
+    using type = Stats<std::int16_t, CORRECTION_HISTORY_LIMIT, PIECE_NB, SQUARE_NB>;
+};
+
+template<>
+struct CorrHistTypedef<Continuation> {
+    using type = MultiArray<CorrHistTypedef<PieceTo>::type, PIECE_NB, SQUARE_NB>;
+};
+
+template<>
+struct CorrHistTypedef<NonPawn> {
+    using type = DynStats<Stats<std::int16_t, CORRECTION_HISTORY_LIMIT, COLOR_NB, COLOR_NB>,
+                          CORRHIST_BASE_SIZE>;
+};
+
+}
+
+using UnifiedCorrectionHistory =
+  DynStats<MultiArray<CorrectionBundle<std::int16_t, CORRECTION_HISTORY_LIMIT>, COLOR_NB>,
+           CORRHIST_BASE_SIZE>;
+
+template<CorrHistType T>
+using CorrectionHistory = typename Detail::CorrHistTypedef<T>::type;
+
+using TTMoveHistory = StatsEntry<std::int16_t, 8192>;
 
 // Set of histories shared between groups of threads. To avoid excessive
 // cross-node data transfer, histories are shared only between threads
 // on a given NUMA node. The passed size must be a power of two to make
 // the indexing more efficient.
 struct SharedHistories {
-    SharedHistories(usize threadCount) :
+    SharedHistories(size_t threadCount) :
         correctionHistory(threadCount),
-        continuationHistoryBlock(make_unique_large_page<ContinuationHistoryBlock>()),
         pawnHistory(threadCount) {
         assert((threadCount & (threadCount - 1)) == 0 && threadCount != 0);
         sizeMinus1         = correctionHistory.get_size() - 1;
         pawnHistSizeMinus1 = pawnHistory.get_size() - 1;
     }
 
-    auto& continuationHistory() { return continuationHistoryBlock->table; }
-
-    usize get_size() const { return sizeMinus1 + 1; }
+    size_t get_size() const { return sizeMinus1 + 1; }
 
     auto& pawn_entry(const Position& pos) {
-        return pawnHistory[pos.pawn_key() >> 1 & pawnHistSizeMinus1];
+        return pawnHistory[pos.pawn_key() & pawnHistSizeMinus1];
     }
     const auto& pawn_entry(const Position& pos) const {
-        return pawnHistory[pos.pawn_key() >> 1 & pawnHistSizeMinus1];
+        return pawnHistory[pos.pawn_key() & pawnHistSizeMinus1];
     }
 
     auto& pawn_correction_entry(const Position& pos) {
@@ -241,13 +260,12 @@ struct SharedHistories {
         return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
     }
 
-    UnifiedCorrectionHistory               correctionHistory;
-    LargePagePtr<ContinuationHistoryBlock> continuationHistoryBlock;
-    PawnHistory                            pawnHistory;
+    UnifiedCorrectionHistory correctionHistory;
+    PawnHistory              pawnHistory;
 
 
    private:
-    usize sizeMinus1, pawnHistSizeMinus1;
+    size_t sizeMinus1, pawnHistSizeMinus1;
 };
 
 }  // namespace Stockfish

@@ -19,16 +19,14 @@
 #ifndef TIMEMAN_H_INCLUDED
 #define TIMEMAN_H_INCLUDED
 
-
-#include <limits>
+#include <cstdint>
 
 #include "misc.h"
-#include "position.h"
 
 namespace Stockfish {
 
 class OptionsMap;
-enum Color : u8;
+enum Color : uint8_t;
 
 namespace Search {
 struct LimitsType;
@@ -41,7 +39,6 @@ class TimeManagement {
     void init(Search::LimitsType& limits,
               Color               us,
               int                 ply,
-              const Position&     pos,
               const OptionsMap&   options,
               double&             originalTimeAdjust);
 
@@ -51,23 +48,18 @@ class TimeManagement {
     TimePoint elapsed(FUNC nodes) const {
         return useNodesTime ? TimePoint(nodes()) : elapsed_time();
     }
-    TimePoint elapsed_time() const { return now() - startTime; }
+    TimePoint elapsed_time() const { return now() - startTime; };
 
     void clear();
-    void advance_nodes_time(i64 nodes);
+    void advance_nodes_time(std::int64_t nodes);
 
    private:
-    static constexpr TimePoint NoBound = std::numeric_limits<TimePoint>::max() / 2;
-
     TimePoint startTime;
-    TimePoint optimumTime = NoBound;
-    TimePoint maximumTime = NoBound;
+    TimePoint optimumTime;
+    TimePoint maximumTime;
 
-    // Related to 'nodes as time' mode:
-    bool useNodesTime      = false;
-    i64  availableNodes    = -1;
-    int  previousMovesToGo = 0;
-    i64  cyclicBudget      = 0;
+    std::int64_t availableNodes = -1;     // When in 'nodes as time' mode
+    bool         useNodesTime   = false;  // True if we are in 'nodes as time' mode
 };
 
 }  // namespace Stockfish
