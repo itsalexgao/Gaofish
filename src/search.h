@@ -118,7 +118,6 @@ struct Stack {
     PieceToHistory*           continuationHistory;
     PieceToCorrectionHistory* continuationCorrectionHistory;
     CaptureHistoryEntry*      captureEntry;
-    StatsEntry<i16, 7183>*    mainEntry;
     int                       ply;
     Move                      currentMove;
     Move                      excludedMove;
@@ -303,8 +302,6 @@ class SearchManager {
                    const TranspositionTable& tt,
                    Depth                     depth);
 
-    void clear();
-
     Stockfish::TimeManagement tm;
     double                    originalTimeAdjust;
     int                       callsCnt;
@@ -406,22 +403,6 @@ class Worker {
     ThreadPool&                                              threads;
     TranspositionTable&                                      tt;
     const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
-
-    // An eight-byte entry, plus a move array accessed only for deep bounds.
-    struct LocalBound {
-        u32 key;
-        i16 score;
-        u8 depth;
-        u8 flags;
-    };
-    static_assert(sizeof(LocalBound) == 8);
-    struct LocalTable {
-        static constexpr usize Size = 4096;
-        LocalBound entries[Size];
-        Move moves[Size];
-    };
-    std::unique_ptr<LocalTable> bounds;
-    u8 boundAge = 0;
 
     // Used by NNUE
     Eval::NNUE::AccumulatorStack  accumulatorStack;
