@@ -15,6 +15,7 @@ repository-artifact: 'https://stockfishchess.org/download/'
 abstract: Stockfish is a free and strong UCI chess engine.
 keywords:
   - chess
+  - artificial intelligence (AI)
   - tree search
   - alpha-beta search
   - neural networks (NN)
