@@ -700,8 +700,17 @@ bool Search::Worker::iterative_deepening() {
             double highBestMoveEffort = std::clamp(
               interpolate(i64(nodesEffort), i64(75800), i64(104510), 0.969, 0.714), 0.693, 0.838);
 
+            // Spend more time when the search result disagrees with the root's
+            // static evaluation (a complex position) and less when they agree.
+            double complexityFactor = 1.0;
+            if (is_valid(ss->staticEval) && !is_decisive(rootMoves[0].score))
+            {
+                int complexity   = std::min(std::abs(rootMoves[0].score - ss->staticEval), 300);
+                complexityFactor = 0.86 + 0.40 * complexity / 300.0;
+            }
+
             double totalTime = mainThread->tm.optimum() * fallingEval * reduction
-                             * bestMoveInstability * highBestMoveEffort;
+                             * bestMoveInstability * highBestMoveEffort * complexityFactor;
 
             if (rootMoves.size() == 1)
                 // Cap used time to 0.5s for a better viewer experience
