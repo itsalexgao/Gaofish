@@ -2241,6 +2241,8 @@ void update_all_stats(const Position& pos,
     {
         // Increase stats for the best move in case it was a capture move
         capture_entry(captureHistory, pos, bestMove, threats) << bonus * 1423 / 1024;
+        update_continuation_histories(ss, pos.moved_piece(bestMove), bestMove.to_sq(),
+                                      bonus * 512 / 1024);
     }
 
     // Extra penalty for a quiet early move that was not a TT move in
@@ -2250,7 +2252,10 @@ void update_all_stats(const Position& pos,
 
     // Decrease stats for all non-best capture moves
     for (const Move move : capturesSearched)
+    {
         capture_entry(captureHistory, pos, move, threats) << -malus * 1380 / 1024;
+        update_continuation_histories(ss, pos.moved_piece(move), move.to_sq(), -malus * 256 / 1024);
+    }
 }
 
 
