@@ -1,6 +1,6 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2020 The Stockfish developers (see AUTHORS file)
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -16,155 +16,82 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#include "timeman.h"
-
 #include <algorithm>
-#include <cassert>
+#include <cfloat>
 #include <cmath>
 
-#include "position.h"
 #include "search.h"
-#include "types.h"
-#include "ucioption.h"
+#include "timeman.h"
+#include "uci.h"
 
-namespace Stockfish {
+TimeManagement Time; // Our global time management object
 
-TimePoint TimeManagement::optimum() const { return optimumTime; }
-TimePoint TimeManagement::maximum() const { return maximumTime; }
 
-void TimeManagement::clear() {
-    availableNodes    = -1;  // When in 'nodes as time' mode
-    previousMovesToGo = 0;
-}
-
-void TimeManagement::advance_nodes_time(i64 nodes) {
-    assert(useNodesTime);
-    availableNodes = std::max(i64(0), availableNodes - nodes);
-}
-
-// Called at the beginning of the search and calculates
-// the bounds of time allowed for the current game ply. We currently support:
+/// TimeManagement::init() is called at the beginning of the search and calculates
+/// the bounds of time allowed for the current game ply. We currently support:
 //      1) x basetime (+ z increment)
 //      2) x moves in y seconds (+ z increment)
-void TimeManagement::init(Search::LimitsType& limits,
-                          Color               us,
-                          int                 ply,
-                          const Position&     pos,
-                          const OptionsMap&   options,
-                          double&             originalTimeAdjust) {
-    TimePoint npmsec = TimePoint(options["nodestime"]);
 
-    // If we have no time, we don't need to fully initialize TM.
-    // startTime is used by movetime and useNodesTime is used in elapsed calls.
-    startTime    = limits.startTime;
-    useNodesTime = npmsec != 0;
+void TimeManagement::init(Search::LimitsType& limits, Color us, int ply) {
 
-    if (useNodesTime)
-        limits.movetime *= npmsec;
+  TimePoint moveOverhead    = TimePoint(Options["Move Overhead"]);
+  TimePoint slowMover       = TimePoint(Options["Slow Mover"]);
+  TimePoint npmsec          = TimePoint(Options["nodestime"]);
 
-    if (limits.time[us] == 0)
-    {
-        optimumTime = maximumTime = NoBound;
-        return;
-    }
+  // opt_scale is a percentage of available time to use for the current move.
+  // max_scale is a multiplier applied to optimumTime.
+  double opt_scale, max_scale;
 
-    TimePoint moveOverhead = TimePoint(options["Move Overhead"]);
+  // If we have to play in 'nodes as time' mode, then convert from time
+  // to nodes, and use resulting values in time management formulas.
+  // WARNING: to avoid time losses, the given npmsec (nodes per millisecond)
+  // must be much lower than the real engine speed.
+  if (npmsec)
+  {
+      if (!availableNodes) // Only once at game start
+          availableNodes = npmsec * limits.time[us]; // Time is in msec
 
-    // optScale is a percentage of available time to use for the current move.
-    // maxScale is a multiplier applied to optimumTime.
-    double optScale, maxScale;
+      // Convert from milliseconds to nodes
+      limits.time[us] = TimePoint(availableNodes);
+      limits.inc[us] *= npmsec;
+      limits.npmsec = npmsec;
+  }
 
-    // If we have to play in 'nodes as time' mode, then convert from time
-    // to nodes, and use resulting values in time management formulas.
-    // WARNING: to avoid time losses, the given npmsec (nodes per millisecond)
-    // must be much lower than the real engine speed.
-    if (useNodesTime)
-    {
-        if (availableNodes == -1)  // Only once at game start
-        {
-            // First time limit includes increment (both are in milliseconds)
-            availableNodes = npmsec * limits.time[us];
-            cyclicBudget   = npmsec * (limits.time[us] - limits.inc[us]);
-        }
-        else if (limits.movestogo > 0 && limits.movestogo > previousMovesToGo && cyclicBudget > 0)
-            availableNodes += cyclicBudget;
+  startTime = limits.startTime;
 
-        previousMovesToGo = limits.movestogo;
+  // Maximum move horizon of 50 moves
+  int mtg = limits.movestogo ? std::min(limits.movestogo, 50) : 50;
 
-        // Convert from milliseconds to nodes
-        limits.time[us] = TimePoint(availableNodes);
-        limits.inc[us] *= npmsec;
-        limits.npmsec = npmsec;
-        moveOverhead *= npmsec;
-    }
+  // Make sure timeLeft is > 0 since we may use it as a divisor
+  TimePoint timeLeft =  std::max(TimePoint(1),
+      limits.time[us] + limits.inc[us] * (mtg - 1) - moveOverhead * (2 + mtg));
 
-    // These numbers are used where multiplications, divisions,
-    // or comparisons with constants are involved.
-    const i64       scaleFactor = useNodesTime ? npmsec : 1;
-    const TimePoint scaledTime  = std::max(TimePoint(1), limits.time[us] / scaleFactor);
+  // A user may scale time usage by setting UCI option "Slow Mover"
+  // Default is 100 and changing this value will probably lose elo.
+  timeLeft = slowMover * timeLeft / 100;
 
-    // Maximum move horizon
-    int mtg = limits.movestogo ? std::min(limits.movestogo, 50) : 50;
+  // x basetime (+ z increment)
+  // If there is a healthy increment, timeLeft can exceed actual available
+  // game time for the current move, so also cap to 20% of available game time.
+  if (limits.movestogo == 0)
+  {
+      opt_scale = std::min(0.008 + std::pow(ply + 3.0, 0.5) / 250.0,
+                           0.2 * limits.time[us] / double(timeLeft));
+      max_scale = std::min(7.0, 4.0 + ply / 12.0);
+  }
 
-    // If less than one second, gradually reduce mtg.
-    // In cyclic time controls we keep the actual movestogo as horizon.
-    if (scaledTime < 1000 && limits.movestogo == 0)
-        mtg = int(scaledTime * 0.05);
+  // x moves in y seconds (+ z increment)
+  else
+  {
+      opt_scale = std::min((0.8 + ply / 128.0) / mtg,
+                            0.8 * limits.time[us] / double(timeLeft));
+      max_scale = std::min(6.3, 1.5 + 0.11 * mtg);
+  }
 
-    // Make sure timeLeft is > 0 since we may use it as a divisor
-    TimePoint timeLeft = std::max(TimePoint(1), limits.time[us] + limits.inc[us] * (mtg - 1)
-                                                  - moveOverhead * (2 + mtg));
+  // Never use more than 80% of the available time for this move
+  optimumTime = TimePoint(opt_scale * timeLeft);
+  maximumTime = TimePoint(std::min(0.8 * limits.time[us] - moveOverhead, max_scale * optimumTime));
 
-    // x basetime (+ z increment)
-    // If there is a healthy increment, timeLeft can exceed the actual available
-    // game time for the current move, so also cap to a percentage of available game time.
-    if (limits.movestogo == 0)
-    {
-        // Extra time according to timeLeft
-        if (originalTimeAdjust < 0)
-            originalTimeAdjust = 0.3272 * std::log10(double(timeLeft) / scaleFactor) - 0.4141;
-
-        // Calculate time constants based on current time left.
-        double logTimeInSec = std::log10(scaledTime / 1000.0);
-        double optConstant  = std::min(0.0012187 + 0.00013690 * logTimeInSec, 0.002001);
-        double maxConstant  = std::max(3.3744 + 3.0608 * logTimeInSec, 3.1441);
-
-        int material = PawnValue * pos.count<PAWN>() + pos.non_pawn_material();
-        optScale = std::min(0.019328 + optConstant * (20650 - material) * 0.0014736,
-                            0.19404 * limits.time[us] / timeLeft)
-                 * originalTimeAdjust;
-        maxScale = std::min(6.873, maxConstant + ply / 12.352);
-    }
-
-    // x moves in y seconds (+ z increment)
-    else
-    {
-        optScale = std::min((0.88 + ply / 116.4) / mtg, 0.88 * limits.time[us] / timeLeft);
-        maxScale = 1.3 + 0.11 * mtg;
-    }
-
-    // Decrease time usage if behind in time.
-    // This is skipped in two cases:
-    // - if the nodestime option is used we can't calculate the opponent nodes budget in a deterministic way.
-    // - if we use a cyclic time management (like 40/10) calculating time advantage for the last move (movestogo = 1)
-    //   can be vastly off, because if the opponent had done his last move before us his time budget includes already
-    //   the next cycle time increment but our not. This leads to a unnecessary big decrease in time usage which favors blunders.
-    // Warning: don't remove this conditions.
-    if (!useNodesTime && limits.movestogo != 1)
-    {
-        double timeAdvantage =
-          (limits.time[us] - limits.time[~us]) / (1.0 + limits.time[us] + limits.time[~us]);
-        optScale *= 1 + 0.9 * std::min(timeAdvantage, 0.0);
-    }
-
-    // Limit the maximum possible time for this move
-    optimumTime = TimePoint(std::max(1.0, optScale * timeLeft));
-    maximumTime =
-      TimePoint(std::max(double(optimumTime), std::min(0.8097 * limits.time[us] - moveOverhead,
-                                                       maxScale * optimumTime)));
-
-    if (options["Ponder"])
-        optimumTime += optimumTime / 4;
+  if (Options["Ponder"])
+      optimumTime += optimumTime / 4;
 }
-
-}  // namespace Stockfish
