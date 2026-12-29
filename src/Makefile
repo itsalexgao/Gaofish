@@ -63,7 +63,6 @@ endif
 ifeq ($(target_windows),yes)
 	EXE = stockfish.exe
 else ifneq (,$(findstring wasm,$(ARCH)))
-	TARGET_KERNEL := Emscripten
 	EXE = stockfish.js
 else
 	EXE = stockfish
@@ -558,7 +557,7 @@ ifeq ($(COMP),clang)
 	CXXFLAGS += -pedantic -Wextra -Wshadow -Wmissing-prototypes \
 	            -Wconditional-uninitialized -flax-vector-conversions=none
 
-	ifeq ($(filter $(TARGET_KERNEL),Darwin OpenBSD FreeBSD Emscripten),)
+	ifeq ($(filter $(TARGET_KERNEL),Darwin OpenBSD FreeBSD),)
 	ifeq ($(target_windows),)
 	ifneq ($(RTLIB),compiler-rt)
 		LDFLAGS += -latomic
@@ -706,11 +705,7 @@ endif
 ### 3.3 Optimization
 ifeq ($(optimize),yes)
 
-	CXXFLAGS += -O3 -fno-stack-protector
-	# AVX512ICL already explicitly unrolls the fixed-size NNUE kernels.
-	ifneq ($(comp)-$(avx512icl),gcc-yes)
-		CXXFLAGS += -funroll-loops
-	endif
+	CXXFLAGS += -O3 -funroll-loops -fno-stack-protector
 
 	ifeq ($(comp),gcc)
 		ifeq ($(OS), Android)
