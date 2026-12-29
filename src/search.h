@@ -344,6 +344,7 @@ class Worker {
 
     CapturePieceToHistory         captureHistory;
     ContinuationCorrectionHistory continuationCorrectionHistory;
+    ThreatCorrectionHistory       threatCorrectionHistory;
 
     TTMoveHistory    ttMoveHistory;
     SharedHistories& sharedHistory;

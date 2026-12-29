@@ -24,7 +24,7 @@ log "SPSA done"
 WT=$LAB/build/spsa1-tuned-src
 rm -rf "$WT"; git worktree prune
 git fetch -q origin
-git worktree add -f -B try/spsa1-tuned "$WT" origin/stockfish/base-20261219 >/dev/null
+git worktree add -f -B try/spsa1-tuned "$WT" a7af0dc9 >/dev/null
 VALS=$(python3 lab/apply_tuned.py "$LAB/spsa/spsa1.json" "$WT/src/search.cpp")
 git -C "$WT" commit -qam "Try: SPSA-tuned search constants (spsa1, 10k pairs at 5+0.05 on gaovyx-server)
 
