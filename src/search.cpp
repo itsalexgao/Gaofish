@@ -914,11 +914,11 @@ void Search::Worker::clear() {
 // Main search function for both PV and non-PV nodes
 template<NodeType nodeType>
 Value Search::Worker::search(
-  Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, const bool cutNode) {
+  Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, bool cutNode) {
 
     constexpr bool PvNode   = nodeType != NonPV;
     constexpr bool rootNode = nodeType == Root;
-    const bool     allNode  = !(PvNode || cutNode);
+    bool           allNode  = !(PvNode || cutNode);
 
     // Dive into quiescence search when the depth reaches zero
     if (depth <= 0)
@@ -1160,6 +1160,16 @@ Value Search::Worker::search(
                 }
             }
         }
+    }
+
+    // An expected cut node whose TT entry from a near-enough depth says every move
+    // failed low well below beta is probably an all node: treat it as one.
+    if (cutNode && !excludedMove && ttHit && ttData.bound == BOUND_UPPER
+        && ttData.depth >= depth - 2 && is_valid(ttData.value) && !is_decisive(ttData.value)
+        && ttData.value < beta - 40)
+    {
+        cutNode = false;
+        allNode = true;
     }
 
     // Step 7. Tablebases probe
