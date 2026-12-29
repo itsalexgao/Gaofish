@@ -943,6 +943,8 @@ Value Search::Worker::search(
     PVMoves pv;
 
     Move  move, bestMove;
+    Move  threatMove = Move::none();
+    bool  mateThreat = false;
     Depth extension, newDepth;
     Value bestValue, value, eval, maxValue, probCutBeta;
     bool  improving, opponentWorsening;
@@ -1257,6 +1259,21 @@ Value Search::Worker::search(
         do_null_move(pos, ss);
 
         Value nullValue = -search<NonPV>(pos, ss + 1, -beta, -beta + 1, depth - R, false);
+
+        // When the null move fails low, the opponent's refutation in the null
+        // position is the threat we face. Remember it if it captures one of our
+        // pieces, and note mate threats.
+        if (nullValue < beta && depth >= 4 && !threads.stop.load(std::memory_order_relaxed))
+        {
+            auto threatTT = std::get<1>(tt.probe(pos.key()));
+            const Move tm = threatTT.move;
+            if (tm && tm.type_of() == NORMAL && pos.piece_on(tm.from_sq()) != NO_PIECE
+                && color_of(pos.piece_on(tm.from_sq())) == ~us
+                && pos.piece_on(tm.to_sq()) != NO_PIECE && color_of(pos.piece_on(tm.to_sq())) == us
+                && type_of(pos.piece_on(tm.to_sq())) != KING)
+                threatMove = tm;
+            mateThreat = is_loss(nullValue);
+        }
 
         undo_null_move(pos);
 
@@ -1639,6 +1656,16 @@ moves_loop:  // When in check, search starts here
 
             // Decrease/increase reduction for moves with a good/bad history
             r -= ss->statScore * 404 / 4096;
+
+            // Reduce less for moves that answer the threat found by the null move:
+            // moving the attacked piece away or capturing the attacker.
+            if (threatMove
+                && (move.from_sq() == threatMove.to_sq() || move.to_sq() == threatMove.from_sq()))
+                r -= 1100;
+
+            // Reduce less when the null move showed a mate threat
+            if (mateThreat)
+                r -= 800;
 
             if (!capture && !is_decisive(alpha))
                 r += 3 * std::clamp(alpha - eval, -64, 96);
